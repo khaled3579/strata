@@ -8544,6 +8544,8 @@ def make_handler(svc: Service):
                 return
             if path == "/chat/guidance":
                 return self._guidance()
+            if path == "/web/research":
+                return self._web_research()
             if path == "/web-models/plan":
                 self._web_model_catalog(switch=True, action="plan")
                 return
@@ -8834,6 +8836,35 @@ def make_handler(svc: Service):
             return (self.client_address[0] in LOOPBACK_NAMES and host_name(host) in LOOPBACK_NAMES
                     and (origin == "http://" + host or (not require_origin and origin is None))
                     and self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin")
+
+        def _web_research(self):
+            from serve import web_research
+            if not self._own_page("web sources can be read"):
+                return
+            if not self._local_project_page():
+                return self._json(403, {"error": {"message": "Local Strata page required."}})
+            headers = {"Cache-Control": "no-store"}
+            try:
+                if self._chunked() or not 0 < int(self.headers.get("Content-Length", 0)) <= 32768:
+                    return self._json(413, {"error": {"message": "Invalid web request size."}})
+                data = json.loads(self._body())
+                cancel = threading.Event()
+                self._watch_client(cancel)
+                try:
+                    result = web_research.run(data, cancel)
+                finally:
+                    self.watch_done.set()
+                    with svc.status_lock:
+                        svc.active_cancels.discard(cancel)
+            except (ValueError, RecursionError):
+                return self._json(400, {"error": {"message": "Invalid web query or links."}}, headers=headers)
+            except (RuntimeError, OSError) as exc:
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    return
+                code = {"busy": 429, "timeout": 504}.get(str(exc), 503)
+                return self._json(code, {"error": {"message": "Web reader unavailable."}}, headers=headers)
+            if not cancel.is_set():
+                self._json(200, result, headers=headers)
 
         def _project_request(self, path):
             folders = svc.project_folders

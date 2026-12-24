@@ -96,7 +96,10 @@ def nano_build(archs, offline=False, rebuild=False):
     bins = ["strata-nemochonk.exe", "tekken_bridge.dll"]
     expected = {"archs": sorted(set(archs)), "source": digest.hexdigest()}
     if not rebuild and marker.is_file() and all((NANO/b).is_file() for b in bins):
-        if json.loads(marker.read_text("utf8")) == expected:
+        # The Windows release includes several GPU architectures in one CUDA binary.
+        installed = json.loads(marker.read_text("utf8"))
+        if (installed.get("source") == expected["source"]
+                and set(archs).issubset(installed.get("archs", []))):
             nano_libraries(cuda)
             return
     if not cuda:
@@ -138,7 +141,7 @@ def dependencies(offline):
     required = ROOT/"requirements.txt"
     key = hashlib.sha256(required.read_bytes().replace(b"\r\n",b"\n")+sys.version.encode()).hexdigest()
     stamp = BASE/"py/.requirements"
-    present = all(importlib.util.find_spec(k) for k in ("psutil","numpy","jinja2","yaml","regex","PIL","requests","tqdm"))
+    present = all(importlib.util.find_spec(k) for k in ("psutil","numpy","jinja2","yaml","regex","PIL","requests","tqdm","pypdf"))
     if not present or not stamp.exists() or stamp.read_text("ascii") != key:
         if offline and not present:
             raise RuntimeError("Python dependencies are missing. Complete the first setup online.")

@@ -1,7 +1,41 @@
+# Strata Portable · Windows x64 · NVIDIA
+
+## [⬇ تحميل النسخة الجاهزة من Strata | Download Strata Portable (ZIP)](https://github.com/khaled3579/strata/releases/latest/download/Strata-Portable.zip)
+
+[صفحة الإصدار · Release notes](https://github.com/khaled3579/strata/releases/latest) · [SHA-256](https://github.com/khaled3579/strata/releases/latest/download/Strata-Portable.zip.sha256) · [النماذج المتوافقة · Supported models](integrations/portable/README.md#model-files-and-hardware)
+
+### التشغيل بالعربي
+
+تحتاج إلى ويندوز 64 بت وبطاقة NVIDIA بتعريف متوافق وذاكرة كافية للنموذج. تتضمن النسخة المحمولة Python وNode.js ومكتبات تشغيل CUDA. **حمّل ملفات النماذج بشكل منفصل.**
+
+1. حمّل **`Strata-Portable.zip`** من الرابط أعلاه. خيارا `Code → Download ZIP` و`Source code` يوفّران الكود المصدري فقط.
+2. فكّ الضغط بالكامل في مجلد جديد قابل للكتابة على أي قرص. احتفظ بمجلد `.portable` بجوار المشغّل، حتى عند نقل البرنامج أو تحديثه.
+3. افتح مجلد `Strata-Portable` وانقر مرتين على **`Start-Strata.bat`**. عند الطلب اختر مجلد `models` الذي يحتوي على ملفات النماذج أو مجلد `Strata-data` الذي يضمّه.
+4. ستفتح الواجهة في المتصفح. اختر نموذجًا من القائمة وحمّله. للعمل على ملفات مشروع، اختر مجلده من **Project**.
+
+### Run in English
+
+Use 64-bit Windows with a supported NVIDIA GPU, a compatible driver and enough memory for your model. The portable ZIP includes Python, Node.js and CUDA runtime libraries. **Model weights are a separate download.**
+
+1. Download **`Strata-Portable.zip`** above. GitHub’s `Code → Download ZIP` and `Source code` contain source files only.
+2. Extract the entire ZIP into a new writable folder on any drive. Keep the `.portable` folder next to the launcher.
+3. Open `Strata-Portable` and double-click **`Start-Strata.bat`**. When prompted, select your `models` folder or its parent `Strata-data` folder.
+4. In the browser, select and load a model. To work with project files, choose their folder under **Project**.
+
+### البحث وقراءة الروابط · Web search and links
+
+وضع **الويب الذكي** مفعّل افتراضيًا. قد يرسل استعلام البحث إلى DuckDuckGo أو Bing ويفتح روابط عامة لقراءة الصفحات وملفات PDF. اختر **الويب متوقف** لإيقاف البحث والقراءة التلقائيين، أو **بحث لمرة واحدة** للبحث في رسالة واحدة. تحتاج بعض الصفحات التفاعلية إلى Microsoft Edge WebView2 Runtime.
+
+Smart web mode (**الويب الذكي**) is on by default. It can send queries to DuckDuckGo or Bing and fetch public pages and PDFs. Choose **الويب متوقف** to disable automatic requests or **بحث لمرة واحدة** to search once. Some interactive pages require the Microsoft Edge WebView2 Runtime.
+
+[دليل النسخة المحمولة · Portable guide](integrations/portable/README.md) · [واجهة المشاريع · Project Web](docs/PROJECT_WEB.md)
+
+---
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="apps/host/public/brand/strata-lockup-dark.svg">
-    <img src="apps/host/public/brand/strata-lockup-light.svg" alt="Strata" width="340">
+    <img src="apps/host/public/brand/strata-lockup-light.svg" alt="Strata" width="220">
   </picture>
 </p>
 
@@ -9,29 +43,20 @@
 <p align="center">Chat, code and work with images, locally.</p>
 
 <p align="center">
-  <a href="#models">Models</a> · <a href="#install"><b>Install</b></a> ·
+  <a href="#models">Models</a> · <a href="#install">Other installers</a> ·
   <a href="#hardware">Hardware</a> · <a href="#tools">Tools</a> ·
   <a href="#help">Help</a> · <a href="#support-strata">Support</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Niko1221/Strata/releases/latest"><img src="https://img.shields.io/github/v/release/Niko1221/Strata?label=download&color=0ab887" alt="Download Strata"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Niko1221/Strata" alt="MIT license"></a>
   <a href="https://github.com/sponsors/Niko1221"><img src="https://img.shields.io/badge/Sponsor-EA4AAA?logo=githubsponsors&logoColor=fff" alt="Sponsor Strata on GitHub Sponsors"></a>
   <a href="https://buymeacoffee.com/strataengine"><img src="https://img.shields.io/badge/Buy_me_a_coffee-FFDD00?logo=buymeacoffee&logoColor=000" alt="Support Strata on Buy Me a Coffee"></a>
 </p>
 
-<p align="center"><sub><b>English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.pl.md">Polski</a></sub></p>
+<p align="center"><sub><b>العربية · English</b> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.ja.md">日本語</a> · <a href="README.de.md">Deutsch</a> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a> · <a href="README.pt-BR.md">Português</a> · <a href="README.pl.md">Polski</a></sub></p>
 
-**Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
-
-## Strata Portable for Windows
-
-Extract the repository into a new writable folder on any local drive. Run [Start-Strata.bat](Start-Strata.bat) and choose a local models folder. The portable launcher uses a private environment, detects one or two NVIDIA GPUs and opens the Project Web interface. The first setup from source needs internet access and Nano needs the CUDA and Visual C++ build tools. Model weights are separate.
-
-**للتشغيل على ويندوز** فك الضغط في مجلد جديد على أي قرص، وشغّل `Start-Strata.bat` ثم اختر مجلد النماذج. تجد متطلبات الأجهزة وخيارات النقل وربط OpenCode في [دليل النسخة المحمولة](integrations/portable/README.md).
-
-### Project Web
+## Project Web
 
 The Windows web UI keeps conversations and drafts with their project folders. During a tool run, **توجيه** sends a text instruction to the next round without stopping the current tool. Vision models accept pasted screenshots and image files with previews. The model menu opens saved load and sampling settings.
 
@@ -116,11 +141,13 @@ Not sure what fits? [Choose a model for your computer](docs/MODELS.md#pick-by-me
 
 ## Install
 
+For the ready-to-run Windows ZIP, use [Strata Portable](https://github.com/khaled3579/strata/releases/latest/download/Strata-Portable.zip) at the top of this page. The following instructions cover the original Strata installers and source builds.
+
 <a id="option-a-the-strata-app"></a>
 
-### Desktop app
+### Original Strata desktop app
 
-**[Download Strata for Windows, Linux or Mac →](https://github.com/Niko1221/Strata/releases/latest)**
+**[Original desktop installers for Windows, Linux and macOS →](https://github.com/Niko1221/Strata/releases/latest)**
 
 Install the app, choose a model, and start chatting. There is one installer for each system. On first start the app
 downloads the engine for your graphics card. [Help with the installer](docs/INSTALL.md#the-app).

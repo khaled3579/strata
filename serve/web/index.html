@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="web/app.css">
 <link rel="stylesheet" href="web/project-explorer.css">
 <link rel="stylesheet" href="web/model-options.css">
+<link rel="stylesheet" href="web/research.css">
 <script>
   // the theme before the first paint: the saved choice, else the system's
   try {
@@ -118,7 +119,7 @@
         <div class="chat" id="chat">
           <div class="chat-empty" id="chat-empty">
             <div class="chat-empty__title" data-i18n="chat.empty">Ask anything</div>
-            <div class="chat-empty__sub" id="chat-empty-sub">The model runs on this PC. Nothing leaves it.</div>
+            <div class="chat-empty__sub" id="chat-empty-sub">The model runs on this PC.</div>
           </div>
         </div>
       </div>
@@ -126,6 +127,10 @@
         <form class="st-composer" id="composer">
           <div class="attachments" id="attachments" hidden></div>
           <textarea id="input" rows="2" dir="auto" placeholder="Ask anything&hellip;" aria-label="Message" data-i18n-placeholder="composer.placeholder" data-i18n-label="composer.message"></textarea>
+          <div id="web-preview" dir="rtl" hidden>
+            <span id="web-preview-text"></span>
+            <button id="web-once" type="button" class="st-btn st-btn--secondary" hidden></button>
+          </div>
           <div class="st-composer__bar">
             <button type="button" class="st-btn st-btn--icon" id="attach-btn" title="Attach a text file (or drop it here)" aria-label="Attach a file" data-i18n-label="composer.attachLabel">
               <svg class="st-icon"><use href="web/sprite.svg#i-attach"/></svg></button>
@@ -141,6 +146,16 @@
             <button type="button" class="st-btn st-btn--secondary chat-settings-button" id="sampling-btn" title="Chat settings" aria-label="Chat settings" data-i18n-title="drawer.title" data-i18n-label="drawer.title">
               <svg class="st-icon st-icon--sm"><use href="web/sprite.svg#i-settings"/></svg>
               <span class="chat-settings-label" data-i18n="drawer.title">Chat settings</span><span class="chat-settings-short" aria-hidden="true" data-i18n="drawer.short">Settings</span></button>
+            <label class="web-picker" dir="rtl" hidden id="web-picker">
+              <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.7" fill="none">
+                <circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>
+              </svg>
+              <select id="web-mode" aria-label="الويب · Web" title="اختر متى يستطيع Strata قراءة الروابط أو البحث على الإنترنت">
+                <option value="auto" selected>الويب الذكي</option>
+                <option value="off">الويب متوقف</option>
+                <option value="search">بحث لمرة واحدة</option>
+              </select>
+            </label>
             <span class="spacer"></span>
             <span class="composer-hint" id="composer-hint"></span>
             <button type="button" class="st-btn st-btn--secondary" id="stop-btn" hidden>
@@ -455,6 +470,7 @@
 </dialog>
 <script src="web/project-check-settings.js"></script>
 <script src="web/model-options.js"></script>
+<script src="web/research.js"></script>
 <script src="web/app.js"></script>
 <script type="module" src="web/project-explorer.js"></script>
 </body>

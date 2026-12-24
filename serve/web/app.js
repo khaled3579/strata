@@ -44,12 +44,29 @@ async function copyText(text, btn) {
     await navigator.clipboard.writeText(text);
   } catch (e) {                                   // http on another host: no async clipboard
     const ta = document.createElement("textarea");
-    ta.value = text; document.body.appendChild(ta); ta.select(); document.execCommand("copy"); ta.remove();
+    const previous = document.activeElement;
+    ta.value = text;
+    ta.readOnly = true;
+    ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+    document.body.appendChild(ta);
+    let copied = false;
+    try {
+      ta.select();
+      copied = document.execCommand("copy");
+    } catch {} finally {
+      ta.remove();
+      previous?.focus({preventScroll:true});
+    }
+    if (!copied) {
+      toast("warn", "تعذّر النسخ", "حدّد النص وانسخه يدويًا أو اسمح للمتصفح بالنسخ.");
+      return;
+    }
   }
   if (btn) {
     const use = btn.querySelector("use");
     use.setAttribute("href", `${SPRITE}#i-check`);
-    setTimeout(() => use.setAttribute("href", `${SPRITE}#i-copy`), 1500);
+    clearTimeout(btn.copyTimer);
+    btn.copyTimer = setTimeout(() => use.setAttribute("href", `${SPRITE}#i-copy`), 1500);
   }
   toast("success", tr("toast.copied", "Copied to clipboard"), "", 1800);
 }
@@ -123,7 +140,9 @@ function renderEmptyChat() {
   if (attachments.some(a => a.kind === "image")) renderAttachments();
   $("attach-btn").title = health.images ? tr("composer.attachPictures", "Attach a text file or a picture (or drop it here)")
                                         : tr("composer.attach", "Attach a text file (or drop it here). Pictures are not available with this model.");
-  $("chat-empty-sub").textContent = tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
+  $("chat-empty-sub").textContent = webControl.enabled()
+    ? health.model + " يعمل محليًا. تتصل ميزة الويب بالمواقع ومحركات البحث عند استخدامها."
+    : tr("chat.emptyModel", "{model} runs on this PC. Nothing leaves it.", {model: health.model});
 }
 async function loadHealth() {
   const ticket = ++healthEpoch;
@@ -1140,7 +1159,19 @@ let messages = loadSingleChat();
 let attachments = [];                 // {name, url}
 let busy = null;                      // {controller, msg, cut, cutAfterTool}
 let pending = null;                   // a message parked while an answer is written: {text, images, files, mode}
+const webControl = StrataWeb.mount(store, renderEmptyChat, plan => send(null, plan), () => attachments.length > 0);
 function timeStr(t) { return new Date(t).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}); }
+
+function messageCopyText(m) {
+  // Retain the original Markdown. Exclude metadata, tool output and hidden reasoning.
+  if (m.text || m.error) return [m.text, m.error].filter(Boolean).join("\n\n");
+  return [...(m.files || []), ...(m.images || [])].map(item => item.name).filter(Boolean).join("\n");
+}
+
+function messageCopyButton(m) {
+  const label = m.role === "user" ? tr("chat.copy", "Copy") : tr("chat.copyAnswer", "Copy the answer");
+  return `<button type="button" class="st-btn st-btn--icon" data-msg-copy title="${esc(label)}" aria-label="${esc(label)}">${icon("copy")}</button>`;
+}
 
 function msgEl(m, i) {
   const el = document.createElement("div");
@@ -1177,6 +1208,7 @@ function msgEl(m, i) {
     const meta = document.createElement("div");
     meta.className = "st-msg__meta";
     meta.textContent = `${tr("chat.you", "You")} · ${timeStr(m.time)}`;
+    meta.insertAdjacentHTML("beforeend", messageCopyButton(m));
     el.appendChild(meta);
   } else {
     el.innerHTML = `<details class="st-collapse think" hidden><summary>${icon("thinking", "st-icon st-icon--sm")}<span class="think-title"></span>` +
@@ -1185,7 +1217,7 @@ function msgEl(m, i) {
       `<button class="st-btn st-btn--secondary msg-finish" type="button" data-msg-finish hidden ` +
       `title="${esc(tr("chat.finishFromThinkingTitle", "Write an answer from what the model worked out before you stopped it. It doesn't think any further."))}">` +
       `${esc(tr("chat.finishFromThinking", "Answer from this thinking"))}</button>` +
-      `<button class="st-btn st-btn--icon" data-msg-copy aria-label="${esc(tr("chat.copyAnswer", "Copy the answer"))}" title="${esc(tr("chat.copy", "Copy"))}">${icon("copy")}</button></div>`;
+      messageCopyButton(m) + "</div>";
     updateAssistant(el, m, false);
   }
   const actions = msgActions(m, i);                 // edit / regenerate / rewind (chats-ui.js), when switched on
@@ -1322,6 +1354,7 @@ function onTool(m, x) {
   }
 }
 function updateAssistant(el, m, streaming) {
+  StrataWeb.render(el, m);
   const det = el.querySelector("details.think");
   if (m.reasoning) {
     det.hidden = false;
@@ -1346,10 +1379,11 @@ function updateAssistant(el, m, streaming) {
     if (settings.math) StrataMath.hydrate(bubble);
     if (streaming) bubble.classList.add("cursor"); else bubble.classList.remove("cursor");
   }
+  if (!streaming) StrataWeb.cite(bubble, m.web);
   el.querySelector(".meta-text").textContent = m.meta || (streaming
     ? (m.continuedAt ? tr("chat.toolContinue", "Continuing after {n} tool rounds", {n: m.continuedAt}) : "")
     : m.stopped ? tr("chat.stopped", "Stopped") : "");
-  el.querySelector("[data-msg-copy]").hidden = streaming || !m.text;
+  el.querySelector("[data-msg-copy]").hidden = !m.text && !m.error;
   const finish = el.querySelector("[data-msg-finish]");
   if (finish) finish.hidden = streaming || !canFinishFromThinking(m);
 }
@@ -1421,7 +1455,14 @@ $("chat").addEventListener("click", (e) => {
     return;
   }
   const mc = e.target.closest("[data-msg-copy]");
-  if (mc) { const i = +mc.closest(".st-msg").dataset.i; copyText(messages[i].text, mc); return; }
+  if (mc) {
+    const message = messages[+mc.closest(".st-msg").dataset.i];
+    if (message) {
+      const text = messageCopyText(message);
+      if (text) copyText(text, mc);
+    }
+    return;
+  }
   const mf = e.target.closest("[data-msg-finish]");
   if (mf) { const m = messages[+mf.closest(".st-msg").dataset.i]; if (m) finishFromThinking(m); return; }
   // a tool block: its open state lives in the message (the answer is rebuilt while it streams), so the click sets it
@@ -1621,13 +1662,14 @@ function setBusy(on) {
   renderUndoBar();
   renderPending();
   if (busy) renderGuidance(busy);
+  webControl.preview();
 }
 
 // A message sent while an answer is being written (#4004). "queue": it waits and goes when the answer is done. "interject": the
 // answer stops where it is (what is written stays, marked interrupted) and the message goes at once; if a tool is running, the
 // tool finishes first. Only one message waits. Off by default: with "wait" the page does nothing, as before.
 function park(p, own) {
-  if (settings.whileBusy === "steer" && busy.canGuide && !p.images.length && !p.files.length) {
+  if (settings.whileBusy === "steer" && busy.canGuide && !p.webPlan && !p.images.length && !p.files.length) {
     guideTurn(busy,p.text,own);
     return;
   }
@@ -1701,7 +1743,7 @@ function settlePending(cut, finished) {
 }
 
 // the message box (or a parked message, `payload`) becomes a user turn and a reply is asked for
-async function send(payload) {
+async function send(payload, webPlan = null) {
   if (modelOp === "switch") return;
   const own = !payload;
   if (own && [...fileReads.values()].includes(viewGeneration)) {
@@ -1711,13 +1753,22 @@ async function send(payload) {
   const p = payload || {text: $("input").value.trim(), images: attachments.filter((a) => a.kind !== "file"),
                         files: attachments.filter((a) => a.kind === "file")};
   if (!p.text && !p.images.length && !p.files.length) return;
+  if (own) {
+    const request = webPlan || webControl.get();
+    p.webPlan = request?.enabled ? request : null;
+    if (p.webPlan?.error) { toast("warn", "الويب", p.webPlan.error); return; }
+  }
   if (p.images.length && !health.images) {
     if (payload) { pending = payload; releasePending(); }
     pictureUnavailable();
     return;
   }
   if (panel) return;                                  // something is open above (an edit): finish it first
-  if (busy) { park(p, own); return; }
+  if (busy) {
+    park(p, own);
+    if (own && !$("input").value) webControl.consumed();
+    return;
+  }
   clearUndo();
   messages.push({role: "user", text: p.text, images: p.images, files: p.files, time: Date.now()});
   if (own) {
@@ -1725,8 +1776,9 @@ async function send(payload) {
     renderAttachments();
     $("input").value = "";
     autosize();
+    webControl.consumed();
   }
-  return generateReply();
+  return generateReply({webPlan:p.webPlan || null});
 }
 // #5508: Stop stays a plain stop. When it left thinking but no answer, the reply offers "Answer from this thinking": one new request,
 // with thinking off, that hands the model what it worked out and asks for the answer only (history.js finishTurn).
@@ -1740,6 +1792,10 @@ function finishFromThinking(m) {
 // an answer for the messages as they are: the last one is a user turn (opts.into: the stopped reply to finish, see finishFromThinking)
 async function generateReply(opts = {}) {
   const finishing = !!opts.into;
+  const lastUser = messages.at(-1);
+  const candidate = "webPlan" in opts ? opts.webPlan : (!finishing && webControl.enabled()
+    ? StrataWeb.plan(lastUser?.text || "", "auto", !!(lastUser?.files?.length || lastUser?.images?.length)) : null);
+  let webPlan = candidate?.enabled ? candidate : null;
   const m = opts.into || {role: "assistant", text: "", reasoning: "", time: Date.now()};
   if (finishing) { delete m.stopped; delete m.meta; m.fromThinking = true; }
   else messages.push(m);
@@ -1747,7 +1803,7 @@ async function generateReply(opts = {}) {
   const el = $("chat").lastElementChild;
   const controller = new AbortController();
   busy = {controller, msg: m, cut: false, cutAfterTool: false, notes: [], noteCount:0, noteSize:0,
-          canGuide: settings.mcp !== false && !finishing, streamDone:false};
+          canGuide: settings.mcp !== false && !finishing && !webPlan, streamDone:false};
   setBusy(true);
   paintLive();
 
@@ -1768,7 +1824,25 @@ async function generateReply(opts = {}) {
   let firstAt = null, thinkStart = null, usage = null, frame = 0, hitTokenLimit = false;
   const paint = () => { frame = 0; updateAssistant(el, m, true); scrollDown(); };
   try {
-    if (settings.mcp !== false) {
+    if (webPlan?.decide) {
+      m.meta = "يُقيّم النموذج محليًا الحاجة إلى البحث…";
+      paint();
+      try {
+        webPlan = await StrataWeb.decide(webPlan, body.model, headers(true), controller.signal);
+      } finally { delete m.meta; }
+      busy.canGuide = !webPlan && settings.mcp !== false && !finishing;
+      renderGuidance(busy);
+      paint();
+    }
+    // Web evidence is untrusted. Do not grant this turn MCP or project tools.
+    if (webPlan) {
+      m.meta = webPlan.query ? "جارٍ البحث وترتيب المصادر…" : "جارٍ قراءة الروابط…";
+      paint();
+      try {
+        await StrataWeb.retrieve(webPlan, body, m, headers(true), controller.signal, health.max_context);
+      } finally { delete m.meta; }
+      paint();
+    } else if (settings.mcp !== false) {
       if (!mcpInfo.project_picker && !mcpInfo.servers?.length) await loadMcp();
       if (window.savedStrataProject?.()?.token && !mcpInfo.project_picker) {
         throw new Error("تعذّر الاتصال بأدوات المشروع. حدّث الصفحة ثم اختر المجلد مجددًا.");
@@ -1903,7 +1977,7 @@ $("input").addEventListener("keydown", (e) => {
   if (composerIme(e)) return;
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
 });
-function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; }
+function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, innerHeight * 0.4)}px`; t.dispatchEvent?.(new Event("strata-draft")); }
 $("input").addEventListener("input", autosize);
 
 // one chat, as before: New chat clears it, with an Undo (with the saved-chats list on, its own New chat button does this job)
@@ -1937,7 +2011,7 @@ $("export-btn").onclick = () => {
     `<details><summary>Tool ${t.server ? `${t.server} / ` : ""}${t.tool || t.name}${t.ok ? "" : " (error)"}</summary>\n\n` +
     `\`\`\`json\n${JSON.stringify(t.arguments || {}, null, 2)}\n\`\`\`\n\n\`\`\`\n${t.result}\n\`\`\`\n\n</details>\n\n`).join("");
   const md = messages.map((m) => m.role === "user" ? `## You\n\n${m.text}\n` :
-    `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${(m.guidance || []).map(g=>"**توجيه بعد الجولة "+g.round+"**\n\n"+g.text+"\n\n").join("")}${m.text || m.error || ""}\n`).join("\n");
+    `## ${health.model}\n\n${m.reasoning ? `<details><summary>Thinking</summary>\n\n${m.reasoning}\n\n</details>\n\n` : ""}${tools(m)}${(m.guidance || []).map(g=>"**توجيه بعد الجولة "+g.round+"**\n\n"+g.text+"\n\n").join("")}${m.text || m.error || ""}${StrataWeb.markdown(m.web)}\n`).join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([md], {type: "text/markdown"}));
   a.download = `strata-chat-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`;
@@ -2023,6 +2097,7 @@ function userText(m) {
   return [m.text, ...files.map(fileBlock)].filter((s) => s).join("\n\n");
 }
 function renderAttachments() {
+  webControl.preview();
   if (busy) renderGuidance(busy);
   const box = $("attachments");
   box.hidden = !attachments.length;

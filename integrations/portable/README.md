@@ -1,5 +1,7 @@
 # Strata Portable
 
+**[تحميل النسخة الجاهزة · Download Strata-Portable.zip](https://github.com/khaled3579/strata/releases/latest/download/Strata-Portable.zip)** · [Release notes](https://github.com/khaled3579/strata/releases/latest)
+
 ## التشغيل على ويندوز
 
 1. فكّ الضغط في مجلد جديد قابل للكتابة. لا تستبدل مجلد تثبيت آخر. يمكنك استخدام أسماء عربية ومسافات.
@@ -7,9 +9,11 @@
 3. تفتح الواجهة على منفذ محلي مستقل. في قائمة النماذج اختر نموذجًا وافتح إعداداته قبل التحميل. من قسم Project اختر مجلد المشروع الذي تريد إتاحته للأدوات.
 4. لنقل النسخة، انتظر اكتمال الطلب الحالي ثم نفّذ `Start-Strata.bat --stop`. انقل المجلد كاملًا بما فيه `.portable`. إذا تغير موقع مجلد النماذج الخارجي، نفّذ `Start-Strata.bat --choose`.
 
-تتطلب نسخة GitHub اتصالًا بالإنترنت عند أول إعداد. تحتاج إلى Windows x64 وتعريف NVIDIA مناسب. لبناء محرك Mistral من المصدر يلزم CUDA Toolkit وVisual Studio C++ Build Tools مع Windows SDK. يستخدم المشغّل Python محليًا ويجهز الحزم وأدوات المشروع. النسخة الجاهزة التي تحتوي مسبقًا على المحرك المبني لنفس معمارية البطاقة لا تحتاج إلى إعادة بنائه.
+تحتاج إلى Windows x64 وتعريف NVIDIA متوافق. تحتوي حزمة `Strata-Portable.zip` على بيئة التشغيل والمحركات. إذا نزّلت الكود المصدري من GitHub فستحتاج إلى الإنترنت عند الإعداد الأول، وإلى CUDA Toolkit وVisual Studio C++ Build Tools مع Windows SDK لبناء محرك Mistral.
 
 ## Quick start
+
+Download the ready-to-run ZIP above. GitHub’s automatic source archives require an online setup and build tools for Nano. Extract the whole ZIP into a fresh folder, double-click `Start-Strata.bat` and select your existing model folder. To update, stop the old copy, extract the new version separately and select the same model folder.
 
 Run the following commands from the extracted directory in Command Prompt. In PowerShell, prefix the launcher with `.\`. Each command below is an alternative action.
 
@@ -30,6 +34,18 @@ Run the following commands from the extracted directory in Command Prompt. In Po
 | `Start-Strata.bat --rebuild-nano` | Recompile Nano and start the UI |
 
 Stop the portable server before changing hardware, validating files or running the standalone benchmark. The default listener is loopback on port 14565. If occupied, the launcher tries another port. Use `--port 15500` to request a specific free port. Each copy has its own identity. A busy server refuses a stop request.
+
+## Optional web reader
+
+Smart web mode may contact search providers and public websites. Use **الويب متوقف** to turn off automatic requests. Explicit search and read commands still work. The portable release includes the PDF parser and the Windows reader helper. Dynamic pages also need the Microsoft Edge WebView2 Runtime. See [web controls](../../docs/PROJECT_WEB.md#web-search-and-reading).
+
+For a source build, extract the Microsoft.Web.WebView2 SDK package into a local directory. After setting up the portable environment, run the following command in PowerShell from the repository root. Replace the example directory with your SDK directory.
+
+```powershell
+.\tools\build_isolated_reader.ps1 -SdkDir "D:\SDK\Microsoft.Web.WebView2" -Portable
+```
+
+The script checks both Microsoft signatures and builds `.portable\py\Scripts\strata-webview\IsolatedReader.exe`. Omit `-Portable` when using the original `.venv` layout.
 
 ## Model files and hardware
 

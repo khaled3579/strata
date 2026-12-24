@@ -2,6 +2,13 @@
 
 هذه النسخة مبنية على Strata 0.2.13. يشغّل Strata نماذج الذكاء الاصطناعي محليًا، ويوفر محادثة في المتصفح، وواجهة لمراقبة الخادم، وتطبيق سطح مكتب، وأدوات طرفية، وواجهات API متوافقة مع OpenAI وAnthropic. تركز تعديلات هذه النسخة على العمل على مشروع محلي من واجهة الويب.
 
+## Web search and reading
+
+- اختر **الويب متوقف** لمنع بحث الويب وفتح الروابط تلقائيًا. تظل أوامر البحث والقراءة الصريحة متاحة. يتيح **بحث لمرة واحدة** إجراء بحث لرسالة واحدة. في وضع **الويب الذكي** الافتراضي قد يخرج استعلام البحث إلى DuckDuckGo أو Bing، أو يُطلب رابط من موقع عام. تجنب إرسال أسرار أو روابط خاصة.
+- استخدم `/بحث` مع سؤالك أو `/اقرأ` مع رابط عام لقراءة صفحة أو ملف PDF نصي. راجع روابط المصادر مع الإجابة. تحتاج بعض الصفحات الديناميكية إلى Microsoft Edge WebView2 Runtime.
+- In smart mode, use `/search` with a query or `/read` with a public URL. Web searches may send the query to DuckDuckGo or Bing. Opening a URL contacts the destination site. Keep credentials and private links out of queries. Select **الويب متوقف** to stop automatic requests. Explicit commands still work.
+- The [portable ZIP](https://github.com/khaled3579/strata/releases/latest/download/Strata-Portable.zip) includes the PDF parser and reader helper. Dynamic rendering also requires the Microsoft Edge WebView2 Runtime. For source builds, see the [reader setup](../integrations/portable/README.md#optional-web-reader).
+
 ## التعديلات في هذه النسخة
 
 - ترتبط المحادثة والمسودة بمجلد المشروع. عند اختيار مجلد جديد تبدأ محادثة مستقلة، وعند العودة لمجلد سابق يمكن استئناف العمل فيه.
