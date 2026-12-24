@@ -222,6 +222,16 @@ int main() {
         check(!cache.make_room(0, one*2+1), "held larger than budget cannot underflow");
     }
     {
+        const size_t one = image({1,2,3}).bytes();
+        ConversationCache cache(one, 4);
+        check(cache.make_room(one, one, one * 2), "a proposed budget covers an in-flight exchange");
+        check(cache.budget() == one, "reserving does not commit the proposed budget");
+        check(!cache.put(image({1,2,3}), one + 1, one * 2), "an oversized capture still fails");
+        check(cache.budget() == one && cache.size() == 0, "failed insertion leaves the budget unchanged");
+        check(cache.put(image({1,2,3}), one, one * 2), "insert with the proposed budget");
+        check(cache.budget() == one * 2 && cache.bytes() == one, "successful insertion commits the larger budget");
+    }
+    {
         // #342: MAIN -> SUB (9 turns) -> MAIN with 4 slots.  Every SUB turn parks the previous turn's live state
         // (its reply as generated, which the next request re-rendered) with a chain that holds that turn's
         // boundary checkpoint; the copy a turn back adds only that stale tail and is dropped, so MAIN survives.

@@ -1,6 +1,7 @@
 """Chat history normalization before rendering the model's prompt."""
 import copy
 from pathlib import Path
+import tempfile
 import unittest
 
 from serve.frontend import ChatTemplate, anthropic_to_messages, openai_to_messages, require_messages
@@ -54,6 +55,36 @@ class EmptyAssistantHistory(unittest.TestCase):
         self.assertIn("<function=run>", prompt)
         self.assertIn("file.txt", prompt)
         self.assertEqual(messages, before)
+
+    def test_system_notices_fit_a_single_system_template_after_a_tool_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "strict.jinja"
+            path.write_text(
+                '{% for message in messages %}{% if message.role == "system" and not loop.first %}'
+                '{{ raise_exception("System message must be at the beginning.") }}{% endif %}{% endfor %}\n'
+                + self.template.source, encoding="utf-8")
+            template = ChatTemplate(path)
+        messages = [
+            {"role": "system", "content": "Original instructions"},
+            {"role": "system", "content": [{"type": "text", "text": "Compaction notice"}]},
+            {"role": "system", "content": "Continuation notice"},
+            {"role": "user", "content": "Read the sample file"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"function": {"name": "read_file", "arguments": {"path": "sample.txt"}}},
+            ]},
+            {"role": "tool", "content": "Fixture result"},
+        ]
+        before = copy.deepcopy(messages)
+        prompt = template.render(messages)
+        self.assertIn("Original instructions\nCompaction notice\nContinuation notice", prompt)
+        self.assertIn("<function=read_file>", prompt)
+        self.assertIn("Fixture result", prompt)
+        self.assertEqual(messages, before)
+        normalized, _, _ = openai_to_messages({"messages": messages + [
+            {"role": "system", "content": "Late client context"},
+        ]})
+        self.assertEqual([message["role"] for message in normalized],
+                         ["system", "system", "system", "user", "assistant", "tool", "user"])
 
     def test_image_only_assistant_turn_is_kept(self):
         messages, tools, kwargs = openai_to_messages({"messages": [

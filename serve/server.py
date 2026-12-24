@@ -329,6 +329,16 @@ SESSION_WAIT_MAX_S = 3600
 PP_CHUNK_MAX = 32768
 PP_FLOOR_TOK_S = 50.0
 PP_SLACK = 3.0
+
+
+def prefill_allowance(silence, tokens, chunk=0, rate=0.0):
+    """Seconds of silence permitted between prompt progress reports, not a turn deadline."""
+    if not silence or silence <= 0:
+        return 0.0
+    if rate > 0 and chunk > 0:
+        return max(silence, PP_SLACK * chunk / rate)
+    return silence + min(max(0, tokens), PP_CHUNK_MAX) / PP_FLOOR_TOK_S
+
 # Reads that had no timeout (#1317).  A blocking read of the image encoder's pipe or of the engine's READY line that
 # never returned held the request turn for good: the engine then sat idle in its command loop, so no watchdog could
 # fire and every later request queued behind it (the "lost step" class of #481).  Generous on purpose: a cold model
@@ -2796,7 +2806,7 @@ class StrataEngine:
         # #481: how long the engine may stay silent from here.  Until the first line: the request's first prompt
         # chunk at the slowest prompt reading on top of silence_s; a PP line resets it to its own chunk's time.
         silence = float(self.silence_s or 0)
-        allow = silence + min(len(ids), PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence > 0 else 0.0
+        allow = prefill_allowance(silence, len(ids))
         heard, read_to = time.monotonic(), 0
         beat = heard
         stall_s = ENGINE_STALL_S or 0.0
@@ -2862,7 +2872,7 @@ class StrataEngine:
                         rate, chunk = self.prefill_tok_s_mean or 0.0, int(f[1]) - read_to
                         read_to = int(f[1])
                         if silence > 0 and rate > 0 and chunk > 0:   # #481: the next chunk, as long as this one
-                            allow = max(silence, PP_SLACK * chunk / rate)
+                            allow = prefill_allowance(silence, len(ids), chunk, rate)
                     if cancel.is_set():                   # lines reset the 10 s wait, so without this a long prompt
                         return                            # would send no keep-alives at all)
                     yield None
@@ -4753,6 +4763,7 @@ class Service:
         self.effort_end = False
         self.conv_log = ConvCacheLog()                  # #596: the parked conversations, from the engine's log
         self.config_path = None                         # #564: the run config the web page's Settings view edits
+        self.web_models = None
         self.config_lock = threading.Lock()
         # #321: browser pages of these origins may call /v1/* (CORS; "*" = any page - only with an api_key that
         # matters); empty = no CORS headers at all, as before
@@ -4848,7 +4859,7 @@ class Service:
             self.prompts = PromptEncoder(tokenizer, keep=slots) if slots is not None and slots > 0 \
                 else PromptEncoder(tokenizer)
 
-    def set_family(self, family: str | None) -> None:
+    def set_family(self, family: str | None, *, publish: bool = True) -> None:
         """A family whose text differs from the Qwen form this server was written for (DeepSeek-V4.1: its own end
         token, DSML tool calls, reasoning-effort words).  The others keep the defaults."""
         self.family = family
@@ -4858,10 +4869,45 @@ class Service:
             self.stop_ids = {int(eos)}
             self.parser_cls = dsml.DsmlOutputParser
             self._force_text = dsml.to_dsml_force
-        import serve.frontend as _frontend
-        _frontend.use_family(family)
+        if publish:
+            import serve.frontend as _frontend
+            _frontend.use_family(family)
 
     _force_text = None
+
+    def restore_ready_timeout(self) -> None:
+        global ENGINE_READY_S
+        ENGINE_READY_S = self.engine_ready_s
+
+    def adopt_model(self, replacement) -> None:
+        """Replace model-owned state while all inference is paused. Keep the listener and project hub."""
+        fields = (
+            "engine", "engine_ready_s", "tok", "template", "model", "vision", "images", "literals", "stop_ids",
+            "prompts", "family", "parser_cls", "_force_text", "model_arch", "fit_max_tokens", "aliases",
+            "answer_room", "reasoning_close_retry", "codex_compaction_cache", "codex_thread_titles", "sampling_defaults",
+            "config_effort", "effort_end", "reasoning_budget_configured", "reasoning_budget_tokens", "reasoning_loop_recovery",
+            "repeat_stop_tokens", "anthropic_think_unasked", "undeclared_tool_calls", "tool_call_recovery", "config_path",
+            "shared", "shared_path", "slot_save_path", "idle_unload_s", "min_free_vram_mib", "before_load",
+            "before_load_timeout_s", "before_load_ignore_failure", "before_load_strict", "vram_reserve", "vram_reserve_asked",
+            "vision_held", "vision_no_shrink", "vision_no_shrink_said", "last_image_at", "restore_after_load",
+            "conv_log", "backend", "gpu_index", "gpu_indices", "replica_gpu_groups", "requested_slots",
+            "terminal_visibility_order", "terminal_topology_mode", "terminal_configured_split",
+        )
+        model_state = {name: getattr(replacement, name, None) for name in fields}
+        from serve import frontend
+
+        frontend.use_family(replacement.family)
+        with self.status_lock:
+            self.__dict__.update(model_state, last_request_at=time.time(), last_timings=None)
+            self.rate.clear()
+        telemetry = getattr(self, "telemetry", None)
+        if telemetry is not None:
+            telemetry.close()
+            self.telemetry = None
+        try:
+            self.start_telemetry()
+        except Exception as exc:
+            print(f"[strata] telemetry could not restart after the model switch: {exc}", file=sys.stderr)
 
     def force_text(self, force):
         """forced_call's opening of the call the reply must make, in this model's spelling."""
@@ -5190,14 +5236,17 @@ class Service:
 
     def start_vision_idle(self):
         v = self.vision
-        if not getattr(v, "elastic", False):
+        if not getattr(v, "elastic", False) and self.web_models is None:
             return
-        print(f"[strata] images: the image encoder starts with the first picture and stops after {v.elastic_idle_s:g} s "
-              f"without one", flush=True)
+        if getattr(v, "elastic", False):
+            print(f"[strata] images: the image encoder starts with the first picture and stops after {v.elastic_idle_s:g} s "
+                  f"without one", flush=True)
 
         def loop():
             while True:
-                time.sleep(max(1.0, min(30.0, v.elastic_idle_s / 4)))
+                time.sleep(max(1.0, min(30.0, getattr(self.vision, "elastic_idle_s", 20) / 4)))
+                if self.draining:
+                    continue
                 try:
                     self._vision_idle_down()
                 except Exception as e:                 # tried again at the next turn; the thread keeps running
@@ -5303,6 +5352,11 @@ class Service:
             if hook_failed and not self.before_load_ignore_failure:
                 print(f"[strata] the before_load command failed ({hook_failed}), but {free} MiB of VRAM is free: "
                       "loading", flush=True)
+        if not self.loaded() and self.web_models is not None:
+            try:
+                self.web_models.profiles.guard(self.model)
+            except (OSError, ValueError) as e:
+                raise GpuBusy(str(e), retry_after=15) from e
         vision_started = False
         if self._vision_down():                         # first, as at a start: a GPU encoder takes its VRAM before
             print("[strata] starting the vision encoder ...", flush=True)   # the engine sizes its cache
@@ -5472,13 +5526,16 @@ class Service:
             self.fifo.release()
 
     def start_idle_unload(self):
-        if not self.idle_unload_s or not hasattr(self.engine, "unload"):
+        if self.web_models is None and (not self.idle_unload_s or not hasattr(self.engine, "unload")):
             return
-        print(f"[strata] the model unloads after {self.idle_unload_s} s without requests", flush=True)
+        if self.idle_unload_s:
+            print(f"[strata] the model unloads after {self.idle_unload_s} s without requests", flush=True)
 
         def loop():
             while True:
-                time.sleep(max(1.0, min(30.0, self.idle_unload_s / 4)))
+                time.sleep(max(1.0, min(30.0, (self.idle_unload_s or 20) / 4)))
+                if self.draining or not self.idle_unload_s:
+                    continue
                 try:
                     self.unload(idle_for=self.idle_unload_s)
                 except EngineStuck as e:                # tried again at the next turn; the thread keeps running
@@ -5637,6 +5694,8 @@ class Service:
                 "tok_s_window_s": RATE_WINDOW_S if state == "generating" else None}
         if state == "reading" and progress:
             live["prompt_read"], live["prompt_total"] = progress
+        if state in ("reading", "generating") and not getattr(self.engine, "batch", 0):
+            live["reused"] = min(int(getattr(self.engine, "reused", 0) or 0), live["prompt_tokens"] or 0)
         par = int(getattr(self.engine, "batch", 0) or 0)
         if par:                                         # #465: the requests running together, slot by slot
             with self.status_lock:
@@ -6197,9 +6256,19 @@ class Service:
                 print(f"[strata] thinking capped at {max_new - reserve} of max_tokens {max_new} to leave room for "
                       f"the answer (budget {budget})", flush=True)
                 budget = max(1, max_new - reserve)
+        native_budget = getattr(self.engine, "native_thinking_limit", False) is True
+        # A short project reply can otherwise spend its entire allowance thinking.
+        # Explicit limits and the user's choice to disable a budget take priority.
+        if (thinking and self.answer_room and not budget and max_new and 256 <= max_new < ANSWER_ROOM_MIN_CAP
+                and (native_budget or (tools and (sampling or {}).get("strata_mcp")))
+                and all((sampling or {}).get(k) is None for k in ("reasoning_budget_tokens", "thinking_budget_tokens"))):
+            budget = max_new // 2
+        if native_budget:
+            sampling = {**(sampling or {}), "_native_thinking_limit": budget or 0}
         parser = self.parser_cls(thinking=thinking, tools=with_history_tools(tools, sampling), stream_tools=True,
                                  recover=self.tool_call_recovery, declared_only=declared_only,
                                  deferred=deferred or self.undeclared_tool_calls == "call")   # #4622: opt-in, as for a deferred tool
+        feed_token = getattr(parser, "feed_token", None)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         run_tok, run_len, repeated = None, 0, False     # #606: the current run of one repeated token
         thinking_n = 0                                  # tokens written while thinking (Responses' reasoning_tokens)
@@ -6392,7 +6461,7 @@ class Service:
                                     break
                                 piece = detok.push(t)
                                 tail = (tail + piece)[-2:]
-                                evs = cut(parser.feed(piece))
+                                evs = cut(feed_token(t, piece) if feed_token else parser.feed(piece))
                                 self._note(n, evs, st, rate)
                                 last_print = self._progress(last_print, st=st)
                                 for ev in evs:
@@ -6422,7 +6491,7 @@ class Service:
                                             recover_prompt = focused_recovery_prompt(self.tok, ids, raw_ids)
                                             if recover_prompt is not None:
                                                 break
-                                if budget and parser.state == "reasoning":
+                                if budget and not native_budget and parser.state == "reasoning":
                                     thought += 1
                                     # at a clean point: no tag held back, no character split across tokens
                                     if thought >= budget and parser.clean and not detok.pending():
@@ -6843,31 +6912,163 @@ def _debug_req(api, req, messages, tools, max_new, thinking, prompt_tokens):
 MCP_HISTORY_NOTICE = {"role": "system", "content":
                       "Older conversation or tool history was omitted to make room. Continue the current request. "
                       "Prior tool operations may already have changed files. Check the current files before repeating work."}
+MCP_ROUND_NOTICE = {"role": "system", "content":
+                    "Recent tool details were shortened in the prompt. The listed calls already ran. "
+                    "Use available results and reread only the relevant files when more detail is needed."}
+MCP_CONTINUATION_NOTICE = {"role": "system", "content":
+                           "This is still the same user request and the tools remain available. Continue from the "
+                           "current results and project files. Do not repeat completed edits or unchanged failed "
+                           "attempts. Finish any remaining work and verify it before reporting completion. If "
+                           "blocked, explain the blocker and what remains."}
 
 
-def compact_mcp_history(svc, hub, messages, tools, kw):
-    """Make room for the next text-only MCP generation without changing the saved chat or splitting tool rounds."""
-    if not hub.settings.get("compact_history") or images_of(messages):
+def shorten_mcp_round(messages, cap):
+    """Keep tool call/result pairs, but bound the details replayed to the model."""
+    omitted = "\n[details omitted for context]\n"
+
+    def excerpt(value):
+        if isinstance(value, str) and len(value) > cap:
+            return value[:cap // 2] + omitted + value[-(cap // 2):]
+        return value
+
+    shortened = []
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, list):
+            content = "\n".join(part.get("text", "[tool image omitted for context]") for part in content)
+        item = {**message, "content": content if message.get("_guided") else excerpt(content)}
+        item.pop("reasoning_content", None)
+        if message.get("tool_calls"):
+            calls = []
+            for call in message["tool_calls"]:
+                function = call["function"]
+                arguments = function["arguments"]
+                if len(json.dumps(arguments, ensure_ascii=False)) > cap:
+                    # Retain short fields such as filenames within the size budget.
+                    arguments = {key: value for key, value in arguments.items()
+                                 if len(json.dumps({key: value}, ensure_ascii=False)) <= cap}
+                    if len(json.dumps(arguments, ensure_ascii=False)) > cap:
+                        arguments = {}
+                calls.append({**call, "function": {**function, "arguments": arguments}})
+            item["tool_calls"] = calls
+        shortened.append(item)
+    return shortened
+
+
+
+def trim_tool_history(messages, original):
+    """Trim stale text in older tool batches, retaining recent results and message pairing.
+    The caller owns a prompt copy. Never change saved chat, active instructions or images.
+    """
+    if original < 49152:
+        return messages
+    calls = [i for i, m in enumerate(messages) if m.get("role") == "assistant" and m.get("tool_calls")]
+    if len(calls) < 2:
+        return messages
+    # Only trim after a block of new history has accumulated. In particular, a
+    # large user message alone must never cause a cache miss every tool round.
+    old = [i for i, m in enumerate(messages[:calls[-1]]) if m.get("role") == "tool"
+           and isinstance(m.get("content"), str) and len(m["content"]) > 1536]
+    if sum(len(messages[i]["content"]) - 1024 for i in old) < 65536:
+        return messages
+    prompt = list(messages)
+    for i in old:
+        text = messages[i]["content"]
+        prompt[i] = {**messages[i], "content": text[:512] + "\n[older tool output abbreviated, reread if needed]\n" + text[-512:]}
+    return prompt
+
+
+class ToolGuidance:
+    """A short-lived, local-only mailbox owned by a single streaming request."""
+    def __init__(self):
+        self.key = uuid.uuid4().hex
+        self.lock = threading.Lock()
+        self.waiting = []
+        self.seen = {}
+        self.size = 0
+        self.closed = False
+
+    def push(self, ident, text):
+        if not isinstance(ident, str) or not re.fullmatch("[a-f0-9]{32}", ident):
+            raise ValueError("Invalid message ID.")
+        if not isinstance(text, str) or not text.strip() or len(text) > 4096 or "\0" in text:
+            raise ValueError("Send a text instruction of at most 4096 characters.")
+        text.encode("utf-8")
+        with self.lock:
+            if self.closed:
+                return False
+            if ident in self.seen:
+                if self.seen[ident] != text:
+                    raise ValueError("Message ID already used.")
+                return True
+            if len(self.seen) >= 32 or self.size + len(text) > 16384:
+                raise ValueError("This stream's instruction limit has been reached.")
+            self.seen[ident] = text
+            self.size += len(text)
+            self.waiting.append((ident, text))
+            return True
+
+    def take(self):
+        with self.lock:
+            batch, self.waiting = self.waiting, []
+            return batch
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            self.waiting.clear()
+            self.seen.clear()
+
+
+def guided_user(notes):
+    # A real user message, never part of an untrusted tool result or system prompt.
+    return {"role": "user", "content": "\n\n".join(note for _, note in notes), "_guided": True}
+
+
+def retained_task(messages, latest, until):
+    """Compaction must retain the original request and any instructions in omitted rounds."""
+    kept = messages[latest:latest + 1]
+    notes = [m["content"] for m in messages[latest+1:until] if m.get("_guided")]
+    if not notes or not kept:
+        return kept
+    user = dict(kept[0])
+    extra = "\n\n" + "\n\n".join(notes)
+    content = user.get("content", "")
+    user["content"] = (content + [{"type": "text", "text": extra}] if isinstance(content, list)
+                       else (content or "") + extra)
+    return [user]
+
+
+
+def compact_mcp_history(svc, hub, messages, tools, kw, *, after_image_overflow=False):
+    """Make room in the model's prompt without changing the saved chat."""
+    if not hub.settings.get("compact_history"):
         return messages
     ctx = svc.reported_ctx()
     if not ctx:
         return messages
     limit = ctx - CTX_SLACK - min(16384, ctx // 4)
     original = len(svc.encode_prompt(messages, tools, kw, store=False))
-    if original <= limit:
+    if original <= limit and not after_image_overflow:
+        smaller = trim_tool_history(messages, original)
+        if smaller is not messages:
+            size = len(svc.encode_prompt(smaller, tools, kw, store=False))
+            if size < original:
+                print(f"[strata] MCP context: {original:,} -> {size:,} text prompt tokens after early compaction", flush=True)
+                return smaller
         return messages
 
-    users = [i for i, message in enumerate(messages) if message["role"] == "user"]
+    users = [i for i, message in enumerate(messages) if message["role"] == "user" and not message.get("_guided")]
     if not users:
         return messages
     first, latest = users[0], users[-1]
+    current_images = images_of(messages[latest:latest + 1]) if after_image_overflow else []
     # Each older exchange starts at a user message. Within the current exchange a round starts at an
     # assistant tool call, and includes all its results up to the next round.
     rounds = [i for i in range(latest + 1, len(messages)) if messages[i].get("tool_calls")]
     cuts = users[1:] + rounds[1:]
-    if not cuts:
-        return messages
-    prefix = [m for m in messages[:first] if m["role"] in ("system", "developer") and m != MCP_HISTORY_NOTICE]
+    prefix = [m for m in messages[:first] if m["role"] in ("system", "developer")
+              and m not in (MCP_HISTORY_NOTICE, MCP_ROUND_NOTICE)]
     prefix.append(MCP_HISTORY_NOTICE)
     # Reclaim extra space on each cut to avoid invalidating the engine's prefix cache every round.
     target = min(limit, ctx * 3 // 4)
@@ -6876,7 +7077,10 @@ def compact_mcp_history(svc, hub, messages, tools, kw):
     while low <= high:
         mid = (low + high) // 2
         cut = cuts[mid]
-        candidate = prefix + (messages[latest:latest + 1] if cut > latest else []) + messages[cut:]
+        candidate = prefix + (retained_task(messages, latest, cut) if cut > latest else []) + messages[cut:]
+        if after_image_overflow and images_of(candidate) != current_images:
+            low = mid + 1
+            continue
         tokens = len(svc.encode_prompt(candidate, tools, kw, store=False))
         if tokens <= target:
             best, best_size = candidate, tokens
@@ -6885,16 +7089,52 @@ def compact_mcp_history(svc, hub, messages, tools, kw):
             if tokens < best_size:
                 best, best_size = candidate, tokens
             low = mid + 1
-    if best is not messages:
-        print(f"[strata] MCP context: {original:,} -> {best_size:,} prompt tokens after omitting older history",
+    if best_size > limit or (after_image_overflow and best is messages):
+        current = prefix + retained_task(messages, latest, len(messages))
+        if after_image_overflow:
+            best, best_size = current, len(svc.encode_prompt(current, tools, kw, store=False))
+        if rounds:
+            current = prefix + [MCP_ROUND_NOTICE] + retained_task(messages, latest, rounds[-1])
+            for cap in (2048, 512, 128):
+                candidate = current + shorten_mcp_round(messages[rounds[-1]:], cap)
+                tokens = len(svc.encode_prompt(candidate, tools, kw, store=False))
+                if tokens < best_size or after_image_overflow:
+                    best, best_size = candidate, tokens
+                if tokens <= limit:
+                    break
+        if best_size > limit:
+            current = prefix + retained_task(messages, latest, len(messages))
+            tokens = len(svc.encode_prompt(current, tools, kw, store=False))
+            if tokens < best_size:
+                best, best_size = current, tokens
+    if best is not messages and best != messages:
+        print(f"[strata] MCP context: {original:,} -> {best_size:,} text prompt tokens after compaction",
               flush=True)
     return best
 
 
+def prepare_mcp_prompt(svc, hub, messages, tools, kw, max_req, **kwargs):
+    prompt = compact_mcp_history(svc, hub, messages, tools, kw)
+    had_images = bool(images_of(prompt))
+    try:
+        prepared = svc.prepare(prompt, tools, kw, max_req, **kwargs)
+    except ContextOverflow:
+        if not had_images or not hub.settings.get("compact_history"):
+            raise
+        retry = compact_mcp_history(svc, hub, prompt, tools, kw, after_image_overflow=True)
+        if retry == prompt:
+            raise
+        svc.drop_embeddings()
+        prompt = retry
+        prepared = svc.prepare(prompt, tools, kw, max_req, **kwargs)
+    return prompt, prepared
+
+
 def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new, max_req, sampling, cancel,
-                 mcp_names):
+                 mcp_names, guidance=None):
     """Service.run with the MCP tools executed here: the model writes a call to an MCP tool, the server runs it, adds
-    the call and its result to the conversation and lets the model continue - up to `max_rounds` times.  Yields what
+    the call and its result to the conversation and lets the model continue for one or more batches of
+    `max_rounds` rounds, depending on `max_continuations`. Yields what
     Service.run yields (text, thinking, the request's own tool calls) plus ("mcp", {...}) for the tool activity, and
     one ("done", ...) at the very end with the output tokens of every round. After the last tool round, one final
     reply uses the results already obtained, with no tools offered or executed.
@@ -6903,11 +7143,14 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
     turn as always (the client answers it).  MCP calls written in the same answer are then not run (their results
     could not reach the model before the client's)."""
     max_rounds = int(hub.settings["max_rounds"])
+    round_limit = max_rounds * (1 + hub.settings["max_continuations"])
     total, rounds, done = 0, 0, None
     finalizing = False
     needs_project_check = False
     change_record = getattr(hub, "project_change_record", None)
     messages = list(messages)
+    if guidance is not None:
+        yield "mcp", {"event": "guidance_ready", "token": guidance.key}
     while True:
         text, reasoning, calls, own_calls = [], [], [], 0
         for kind, x in svc.run(ids, thinking, tools, max_new, sampling, cancel, declared_only=True):
@@ -6981,19 +7224,19 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
             if "r" not in box:
                 break
             r = box["r"]
-            change_id = box.get("change_id")
-            project_changed = bool(change_id) or r["ok"] and r["server"] == "project_files" and tool in FILE_CHANGES
             if c.name == PROJECT_CHECK_TOOL:
                 needs_project_check = False
-            elif PROJECT_CHECK_TOOL in mcp_names and project_changed:
+            elif PROJECT_CHECK_TOOL in mcp_names and (box.get("change_id") or
+                    r["ok"] and r["server"] == "project_files" and tool in FILE_CHANGES):
                 needs_project_check = True
             print(f"[strata] tool {c.name}: {'ok' if r['ok'] else 'error'}, {r['chars']:,} characters in "
                   f"{r['ms'] / 1000:.1f} s{' (truncated for the model)' if r['truncated'] else ''}", flush=True)
             results.append(r.get("model_content", r["text"]) if svc.vision is not None else r["text"])
             yield "mcp", {"event": "result", "id": c.id,
-                          **({"change_id": change_id} if change_id else {}),
+                          **({"change_id": box["change_id"]} if box.get("change_id") else {}),
                           **({"verification": r["verification"]} if "verification" in r else {}),
-                          **({"project_changed": True} if project_changed else {}),
+                          **({"project_changed": True} if box.get("change_id") or
+                             r["ok"] and r["server"] == "project_files" and tool in FILE_CHANGES else {}),
                           **({"images": r["images"], "vision": svc.vision is not None} if r.get("images") else {}),
                           **{k: r[k] for k in ("ok", "text", "chars", "truncated", "ms")}}
         if cancel.is_set() or len(results) < len(calls):
@@ -7003,25 +7246,47 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                          **({"reasoning_content": "".join(reasoning).strip()} if reasoning else {}),
                          "tool_calls": [{"function": {"name": c.name, "arguments": c.arguments}} for c in calls]})
         messages += [{"role": "tool", "content": r} for r in results]
-        if rounds >= max_rounds and not finalizing:
+        if rounds >= round_limit and not finalizing:
             finalizing = True
             tools = None
+            messages = [m for m in messages if m is not MCP_CONTINUATION_NOTICE]
             system_end = next((index for index, message in enumerate(messages)
                                if message.get("role") not in ("system", "developer")), len(messages))
             messages.insert(system_end, {"role": "system", "content":
-                f"The tool-use limit of {max_rounds} rounds has been reached. No tools are available for this final "
+                f"The tool-use limit of {round_limit} rounds has been reached. No tools are available for this final "
                 "reply. Answer the user's original request in their language using the results already obtained. "
-                "Explain any gaps in the available evidence. Do not request or emit further tool calls."})
-            yield "mcp", {"event": "limit", "max_rounds": max_rounds}
+                "Say what remains unfinished or unverified. Do not request or emit further tool calls."})
+            yield "mcp", {"event": "limit", "max_rounds": round_limit}
+        elif not finalizing and rounds % max_rounds == 0:
+            if MCP_CONTINUATION_NOTICE not in messages:
+                system_end = next((index for index, message in enumerate(messages)
+                                   if message.get("role") not in ("system", "developer")), len(messages))
+                messages.insert(system_end, MCP_CONTINUATION_NOTICE)
+            yield "mcp", {"event": "continue", "round": rounds}
         if automatic_check:
             system_end = next((index for index, message in enumerate(messages)
                                if message.get("role") not in ("system", "developer")), len(messages))
             messages.insert(system_end, {"role": "system", "content":
                 "Strata automatically ran the project checks before delivery. Report failed, unavailable or "
                 "unsupported checks explicitly. If a fix is needed and tools are available, fix it and check again."})
+        # Only between complete call/result groups. Never abort, change the
+        # tool arguments in flight, or bypass the configured round limit.
+        notes = guidance.take() if guidance is not None and not finalizing else []
         try:
-            messages = compact_mcp_history(svc, hub, messages, tools, kw)
-            ids, thinking, max_new = svc.prepare(messages, tools, kw, max_req, cancel=cancel)
+            if notes:
+                try:
+                    prepared = prepare_mcp_prompt(svc, hub, messages + [guided_user(notes)], tools,
+                                                  kw, max_req, cancel=cancel)
+                except ContextOverflow:
+                    # Leave unconfirmed instructions in the browser for follow-up.
+                    yield "mcp", {"event": "guidance_full"}
+                    notes = []
+            if not notes:
+                prepared = prepare_mcp_prompt(svc, hub, messages, tools, kw, max_req, cancel=cancel)
+            messages, (ids, thinking, max_new) = prepared
+            if notes and not cancel.is_set():
+                yield "mcp", {"event": "guidance_applied", "round": rounds,
+                              "ids": [ident for ident, _ in notes]}
         except ClientGone:                                      # #1999: the client left while a picture was prepared
             done = {**done, "finish": "cancel"}
             break
@@ -7569,6 +7834,9 @@ class BadBody(Exception):
 
 
 def make_handler(svc: Service):
+    guidance_lock = threading.Lock()
+    guidance_streams = {}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"                       # SSE ends by closing the connection
 
@@ -7843,6 +8111,12 @@ def make_handler(svc: Service):
 
         def do_GET(self):
             path = self.path.split("?")[0].rstrip("/")
+            if path == "/web-models/profiles":
+                self._web_model_catalog(action="profiles")
+                return
+            if path == "/web-models":
+                self._web_model_catalog()
+                return
             if path.startswith("/tool-media/"):
                 if not self._authorized():
                     return
@@ -8233,6 +8507,27 @@ def make_handler(svc: Service):
             except BadBody as e:                              # #893: a malformed or oversized chunked body
                 self._json(e.status, {"error": {"type": "invalid_request_error", "message": str(e)}})
 
+        def _guidance(self):
+            # Do not acquire an inference slot here. The active stream already owns it.
+            if not self._own_page("instructions can be added"):
+                return
+            if not self._local_project_page():
+                return self._json(403, {"error": {"message": "Local Strata page required."}})
+            try:
+                if self._chunked() or not 0 < int(self.headers.get("Content-Length", 0)) <= 32768:
+                    return self._json(413, {"error": {"message": "Invalid instruction size."}})
+                data = json.loads(self._body())
+                token = data.get("token") if isinstance(data, dict) else None
+                if not isinstance(token, str) or not re.fullmatch("[a-f0-9]{32}", token):
+                    raise ValueError("Invalid stream identifier.")
+                with guidance_lock:
+                    stream = guidance_streams.get(token)
+                if stream is None or not stream.push(data.get("id"), data.get("text")):
+                    return self._json(409, {"error": {"message": "This tool stream has ended."}})
+                self._json(202, {"status": "queued"}, headers={"Cache-Control": "no-store"})
+            except (ValueError, UnicodeError, RecursionError):
+                self._json(400, {"error": {"message": "Invalid instruction or stream limit reached."}})
+
         def _post(self):
             if not self._authorized():
                 return
@@ -8246,6 +8541,14 @@ def make_handler(svc: Service):
             if path == "/config":
                 self._config_post()
                 return
+            if path == "/chat/guidance":
+                return self._guidance()
+            if path == "/web-models/plan":
+                self._web_model_catalog(switch=True, action="plan")
+                return
+            if path == "/web-models/switch":
+                self._web_model_catalog(switch=True)
+                return
             if path.startswith("/project/"):
                 self._project_request(path)
                 return
@@ -8253,6 +8556,9 @@ def make_handler(svc: Service):
                 return
             # JSON from Strata's own page only, as /settings: else a plain form POST from any site unloads the model
             if path in ("/unload", "/load") and not self._own_page("the model can be loaded or unloaded"):
+                return
+            if path in ("/load", "/unload", "/v1/load", "/v1/unload") and svc.web_models is not None and svc.draining:
+                self._json(409, {"error": {"message": "The local server is switching models."}})
                 return
             # the same for the slot files: else any site could overwrite a saved conversation or replace the live one
             if path.startswith("/slots/") and not self._own_page("conversations can be saved or restored"):
@@ -8408,6 +8714,11 @@ def make_handler(svc: Service):
                 self._note(outcome="disconnected")
                 raise                                        # as before #332: the server's own handling
             finally:
+                guide = getattr(self, "guide", None)
+                if guide is not None:
+                    with guidance_lock:
+                        guidance_streams.pop(guide.key, None)
+                    guide.close()
                 if reserved:
                     svc.release_inference()
                 svc.drop_embeddings()                        # the images' file of a request that never got to run()
@@ -8604,6 +8915,43 @@ def make_handler(svc: Service):
                 return False
             return True
 
+        def _web_model_catalog(self, switch=False, action=None):
+            from serve.web_models import SwitchError
+
+            port = self.server.server_address[1]
+            local_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            if (svc.web_models is None or self.client_address[0] not in ("127.0.0.1", "::1")
+                    or self.headers.get("Host", "").lower() not in local_hosts):
+                self._json(404, {"error": {"message": "No local model catalog."}})
+                return
+            if not self._authorized():
+                return
+            if switch and not self._own_page("local models can be switched"):
+                return
+            try:
+                if action == "profiles":
+                    self._json(200, svc.web_models.profiles.listing(svc), headers={"Cache-Control":"no-store"})
+                    return
+                if not switch:
+                    models = list(dict.fromkeys([svc.model, *svc.web_models.entries()]))
+                    self._json(200, {"current": svc.model, "models": models})
+                    return
+                request = json.loads(self._body())
+                if not isinstance(request, dict) or not isinstance(request.get("model"), str):
+                    raise ValueError("Select a model from the list.")
+                if action == "plan":
+                    self._json(200, svc.web_models.profiles.plan(svc, request))
+                    return
+                svc.web_models.switch(svc, request["model"], request if "options" in request else None)
+                self._json(200, {"current": svc.model})
+            except SwitchError as exc:
+                self._json(exc.status, {"error": {"message": str(exc)}})
+            except ValueError as exc:
+                self._json(400, {"error": {"message": str(exc)[:350]}})
+            except (OSError, EngineDied, EngineStuck) as exc:
+                print(f"[strata] local model switch failed: {exc}", file=sys.stderr, flush=True)
+                self._json(502, {"error": {"message": "Could not connect to or load the selected local model."}})
+
         def _config_get(self):
             if not svc.config_path:
                 self._json(404, {"error": {"message": "this server was started without a run config"}})
@@ -8794,11 +9142,21 @@ def make_handler(svc: Service):
             check_request_sampling(req)                       # ... and a sampling field of the wrong type
             cancel = threading.Event()
             self._watch_client(cancel)                       # #430 #431 (#1999: before prepare, which can take long)
-            prompt_messages = compact_mcp_history(svc, hub, messages, tools, kw) if use_mcp else messages
-            ids, thinking, max_new = svc.prepare(prompt_messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
+            if use_mcp:
+                prompt_messages, (ids, thinking, max_new) = prepare_mcp_prompt(
+                    svc, hub, messages, tools, kw, max_new, req=req, cancel=cancel)
+            else:
+                prompt_messages = messages
+                ids, thinking, max_new = svc.prepare(messages, tools, kw, max_new, force=force, req=req, cancel=cancel)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
+            guide = None
+            if (use_mcp and req.get("stream") is True and req.get("strata_guidance") is True
+                    and self._local_project_page()):
+                self.guide = guide = ToolGuidance()
+                with guidance_lock:
+                    guidance_streams[guide.key] = guide
             run = run_with_mcp(svc, hub, prompt_messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
-                               {t["name"] for t in extra}) if use_mcp else None
+                               {t["name"] for t in extra}, guidance=guide) if use_mcp else None
             chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
             if validator is not None:
                 chunks = structured_chunks(chunks, validator)
@@ -9025,7 +9383,7 @@ def make_handler(svc: Service):
             callable_tools, deferred = anthropic_tools(req)     # #4663: the deferred tools are callable, unlisted
             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # Anthropic's {"type": "none"}: no tools offered
                 tools = callable_tools = None
-            force = svc.force_text(forced_call(req.get("tool_choice"), tools))        # "any" / {"type": "tool", "name": N}
+            force = svc.force_text(forced_call(req.get("tool_choice"), tools, callable_tools))        # "any" / {"type": "tool", "name": N}
             max_new = int(req.get("max_tokens") or 0)                  # 0/-1: the rest of the context
             svc.reasoning_budget(req)                         # a bad value is a 400 before anything is sent
             stop_strings(req)                                 # ... and so is a bad stop / stop_sequences
@@ -10001,6 +10359,18 @@ def tool_call_recovery_setting(cfg: dict) -> bool:
     return recovery
 
 
+def prepare_web_model(config: Path, offline: bool) -> Service:
+    global ENGINE_READY_S
+    ENGINE_READY_S = _timeout_env("STRATA_ENGINE_READY_S", 900.0)
+    args = ["--engine", "strata", "--config", str(config), "--host", "127.0.0.1", "--lazy"]
+    if offline:
+        args.append("--offline")
+    prepared = _main(args, _prepare_model=True)
+    if not isinstance(prepared, Service):
+        raise RuntimeError("The saved model run config could not be prepared.")
+    return prepared
+
+
 def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> int:
     """Serve until stopped. For as long as it runs this server holds the shared activity lease of the runtime folder (the same one `strata serve` and
     a runtime host take), so `strata update` and a calibration run see an engine that was started by running this file directly - the desktop app's
@@ -10029,7 +10399,7 @@ def main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> in
                 pass
 
 
-def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> int:
+def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0, _prepare_model=False) -> int | Service:
     try:                                               # files made by a run as administrator still belong to the user
         from strata_control import private_files as _pf
         _pf.adopt_user_defaults()
@@ -10130,7 +10500,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if a.engine == "strata" and (_rt := rttime_limit_note()):   # #3238: say it before the first unexplained -9
         print("[strata] WARNING: " + _rt, flush=True)
     global OPENS_BROWSER
-    OPENS_BROWSER = bool(a.open)
+    if not _prepare_model:
+        OPENS_BROWSER = bool(a.open)
     # Every ordinary way of being asked to stop takes Ctrl+C's path (QUIT to the engine, then exit): SIGTERM (#96 docker
     # stop; systemd), SIGHUP (the terminal closed, ssh dropped), and on Windows Ctrl+Break and the console's close,
     # logoff and shutdown events. They are installed before anything slow starts, so one that arrives while the model
@@ -10145,7 +10516,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
             raise KeyboardInterrupt
         import _thread
         _thread.interrupt_main()
-    lifeline.install_stop_handlers(request_stop, finished)
+    if not _prepare_model:
+        lifeline.install_stop_handlers(request_stop, finished)
     if a.owner_fd is not None:
         try:
             owner_guard.start(a.owner_fd, grace=(a.shutdown_timeout or 0) + 40)
@@ -10158,7 +10530,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     split_joined_args(cfg)
     if a.config and a.engine == "strata":
         cfg = apply_saved_tuning(cfg)
-    attestation_key = os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
+    attestation_key = None if _prepare_model else os.environ.pop("STRATA_OWNER_ATTEST_KEY", None)
     launch_attestation = None
     if a.owner_fd is not None:
         if attestation_key is None or not re.fullmatch(r"[0-9a-f]{64}", attestation_key):
@@ -10223,10 +10595,11 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         print(f"[strata] {e}: set a key, or leave it out", file=sys.stderr)
         return 2
     # A key is recommended on a network, never required (owner decision 2026-10-20): the banner below warns once.
-    try:                                                # before the minutes of loading: is the port free?
-        Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
-    except OSError as e:
-        ap.error(listen_problem(a.host, a.port, e))
+    if not _prepare_model:
+        try:                                            # before the minutes of loading: is the port free?
+            Server((a.host, a.port), BaseHTTPRequestHandler).server_close()
+        except OSError as e:
+            ap.error(listen_problem(a.host, a.port, e))
     if cfg.get("tokenizer"):
         a.tokenizer = cfg["tokenizer"]
     tok = ByteTokenizer()
@@ -10254,7 +10627,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         cfg["arch"] = arch_from_tokenizer(None, tcfg.get("pre"))
         print(f"[strata] the config names no \"arch\" and this tokenizer is DeepSeek's: serving it as {cfg['arch']} (its end token, DSML tool "
               f"calls and effort words); add \"arch\": \"{cfg['arch']}\" to the config to say it outright", flush=True)
-    hub = hub_from_config(cfg, a.mcp_config)            # before the minutes of loading: a bad entry stops here
+    hub = None if _prepare_model else hub_from_config(cfg, a.mcp_config)
     if a.offline and (hub is not None or cfg.get("before_load") or a.before_load):
         ap.error("--offline requires MCP servers and before_load commands to be disabled in this profile")
     if a.offline:
@@ -10262,7 +10635,9 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         # that permits a network source is refused here rather than on its first request.
         try:
             from strata_control import offline as offline_policy
-            blocked = offline_policy.ensure_strictly_offline(cfg)
+            backend_cfg = ({key: value for key, value in cfg.items() if key not in ("mcp_servers", "mcpServers")}
+                           if _prepare_model else cfg)
+            blocked = offline_policy.ensure_strictly_offline(backend_cfg)
         except ImportError:
             blocked = []
         if blocked:
@@ -10382,6 +10757,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                   sampling_defaults=sampling_defaults,
                   fit_max_tokens=a.fit_max_tokens or (not a.no_fit_max_tokens and cfg.get("fit_max_tokens") is not False))
     svc.launch_attestation = launch_attestation
+    svc.engine_ready_s = ENGINE_READY_S
     if (cfg.get("arch") or "") == "deepseek41" and vision is None and a.engine == "strata":
         # DeepSeek-V4.1 reads pictures with the engine's own tower (--vision on, the default): no separate reader process.
         # `--vision off` in the config's args, or a pack without a tower, leaves svc.vision None: pictures are refused with the 400 as before.
@@ -10394,7 +10770,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.queue_timeout_s = float(queue_timeout) if queue_timeout is not None else None
     if a.engine == "strata":                            # the model card's sampling when nothing else is said (see MODEL_CARD_SAMPLING)
         svc.model_arch = cfg.get("arch") or "qwen4exp"
-        svc.set_family(svc.model_arch if svc.model_arch == "deepseek41" else None)
+        svc.set_family(svc.model_arch if svc.model_arch == "deepseek41" else None, publish=not _prepare_model)
         requested = cfg.get("parallel")
         if requested is None:
             args = cfg.get("args", [])
@@ -10504,7 +10880,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     if not isinstance(etu, bool):
         raise SystemExit(f"[strata] config \"env_to_user\" must be true or false, not {etu!r}")
     import serve.frontend as _frontend
-    _frontend.ENV_TO_USER = etu
+    if not _prepare_model:
+        _frontend.ENV_TO_USER = etu
     rs = cfg.get("repeat_stop_tokens", REPEAT_STOP_TOKENS)   # #606: opt-out with 0
     if isinstance(rs, bool) or not isinstance(rs, int) or rs < 0:
         raise SystemExit(f"[strata] config \"repeat_stop_tokens\" must be a whole number >= 0 (0 = off), not {rs!r}")
@@ -10546,6 +10923,15 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
     svc.backend = cfg.get("backend")                    # "hip": the AMD cards' readings come from sysfs (#301)
     if a.config:
         svc.config_path = a.config                      # #564: the web page's Settings view
+        if (not _prepare_model and a.owner_fd is None and a.engine == "strata" and a.host in LOOPBACK_NAMES
+                and isinstance(cfg.get("web_model_catalog"), str) and cfg["web_model_catalog"]):
+            from serve.web_models import Catalog
+            catalog_path = (Path(a.config).resolve().parent / cfg["web_model_catalog"]).resolve()
+            if catalog_path == Path(r"G:\strata02\Strata-G\web-models.local.json"):
+                from serve.nano_web import NanoCatalog
+                svc.web_models = NanoCatalog(catalog_path, prepare_web_model, sys.modules[__name__])
+            else:
+                svc.web_models = Catalog(catalog_path, prepare_web_model)
     if a.config:                                        # the Chat settings shared with other apps, from last time
         svc.shared_path = str(Path(a.config).with_suffix("")) + ".shared-settings.json"
         try:
@@ -10555,6 +10941,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                       ", ".join(f"{k}={v}" for k, v in svc.shared.items()), flush=True)
         except (OSError, ValueError):
             svc.shared = {}
+    if _prepare_model:
+        return svc
     if hub is not None:
         import atexit
         svc.mcp = hub
@@ -10637,7 +11025,8 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
                 print(f"[strata] drain deadline expired; cancelling {cancelled} owned request(s) ...", flush=True)
                 svc.wait_for_drain(5)
                 drained = False
-        closers = [httpd.shutdown, getattr(engine, "close", None), vision.shutdown if vision else None,
+        engine, vision = svc.engine, svc.vision
+        closers = [httpd.shutdown, getattr(engine, "close", None), getattr(vision, "shutdown", None),
                    hub.close if hub is not None else None]
         try:
             for close in filter(None, closers):

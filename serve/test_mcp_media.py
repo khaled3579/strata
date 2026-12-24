@@ -278,7 +278,7 @@ class ImageLoop(unittest.TestCase):
                 seen.extend(images_of(messages))
                 clean = [{**m, 'content': 'image delivered'} if isinstance(m.get('content'), list) else m for m in messages]
                 return native(clean, *args, **kwargs)
-            result = {'ok': True, 'text': 'image delivered', 'chars': 15, 'truncated': False, 'ms': 1, 'images': im, 'model_content': [{'type': 'text', 'text': 'image delivered'}, {'type': 'image', 'source': source}]}
+            result = {'server': 'fake', 'ok': True, 'text': 'image delivered', 'chars': 15, 'truncated': False, 'ms': 1, 'images': im, 'model_content': [{'type': 'text', 'text': 'image delivered'}, {'type': 'image', 'source': source}]}
             with patch.object(self.hub, 'call', return_value=result), patch.object(self.svc, 'prepare', side_effect=prepare):
                 code, text = self.post({'strata_mcp': True})
             self.assertEqual(code, 200)

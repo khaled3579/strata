@@ -169,6 +169,7 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_NO_TQ_KERNELS` | number | CPU | [GYRO.md](GYRO.md) |
 | `STRATA_OWNED_PRICE` | on / off | NVIDIA and AMD, Intel Arc | [DETAILS.md](DETAILS.md) |
 | `STRATA_PARK_ASYNC` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
+| `STRATA_PARK_HOST_ASYNC` | 1 / lazy / off | NVIDIA, streamed K/V | [DETAILS.md](DETAILS.md#conversation-cache-copies-on-a-slow-host-link-cuda-opt-in) |
 | `STRATA_PARK_TRACE` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_PARK_VRAM_MIB` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |
 | `STRATA_PARTIAL_PIN` | number | NVIDIA and AMD, Intel Arc | [UNSLOTH_Q4.md](UNSLOTH_Q4.md) |
@@ -199,6 +200,10 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_PF_WMMA` | on / off | NVIDIA and AMD | [NVIDIA_V100.md](NVIDIA_V100.md) |
 | `STRATA_PF_WMMA2` | on / off | NVIDIA and AMD | [NVIDIA_V100.md](NVIDIA_V100.md) |
 | `STRATA_PIN_BY_NEED` | on / off | NVIDIA and AMD | [DETAILS.md](DETAILS.md), [DOCKER.md](DOCKER.md), [TERMINAL_LAUNCH.md](TERMINAL_LAUNCH.md) |
+| `STRATA_SPLIT_TIERED_LOAD` | `1` / off | Windows, NVIDIA, native layer split with an expert profile | [MULTI_GPU.md](MULTI_GPU.md#tiered-model-load-on-windows) |
+| `STRATA_SPLIT_COLD_READ` | `1` / off | Windows, tiered model load with a standalone `--ple-io ram` table | [MULTI_GPU.md](MULTI_GPU.md#tiered-model-load-on-windows) |
+| `STRATA_COLD_SHORT_WARMUP` | `1` / off | Windows, tiered NVIDIA split, single-request serving | [MULTI_GPU.md](MULTI_GPU.md#tiered-model-load-on-windows) |
+| `STRATA_COLD_SHORT_WARMUP_OVERLAP` | `1` / off | Load the last 128 MiB of MTP draft expert weights during the cold prompt warmup | [MULTI_GPU.md](MULTI_GPU.md#tiered-model-load-on-windows) |
 | `STRATA_PIN_GUARD` | number | NVIDIA and AMD | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | `STRATA_PIN_RESERVE_GIB` | number | NVIDIA and AMD | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) |
 | `STRATA_PIPED_CONCURRENT` | text | NVIDIA and AMD | [AMD_HIP.md](AMD_HIP.md), [BATCHING.md](BATCHING.md) |
@@ -275,6 +280,12 @@ Off unless you set them. The last column says where each one is described.
 | `STRATA_SPLIT_HEADROOM_TOL` | number | Intel Arc | [INTEL_ARC.md](INTEL_ARC.md) |
 | `STRATA_SPLIT_MTP_BATCH` | text | NVIDIA and AMD | [BATCHING.md](BATCHING.md), [MULTI_GPU.md](MULTI_GPU.md) |
 | `STRATA_SPLIT_OVERLAP` | number | NVIDIA and AMD | [MULTI_GPU.md](MULTI_GPU.md) |
+| `STRATA_SPLIT_REQUEST_OVERLAP` | `1` / off | Windows NVIDIA, overlap commits and penalty-history uploads | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
+| `STRATA_SPLIT_SHORT_SAMPLER` | `1` / off | Windows NVIDIA, parallel greedy penalty scan for short split requests | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
+| `STRATA_SPLIT_SHORT_EVENT_HANDOFF` | `1` / off | Windows NVIDIA, cross-device CUDA event for short verify windows | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
+| `STRATA_SPLIT_SHORT_CKPT_THREADS` | `1` / off | Parallel checkpoint and synchronous snapshot copies for short prompts in two-stage serving | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
+| `STRATA_SPLIT_CACHE_SLOTS` | positive count / auto | Same exact slot count on every native split stage | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
+| `STRATA_SPLIT_REFILL_PARALLEL` | `1` / off | Submit prompt-loan refills on two cards in parallel from resident RAM | [MULTI_GPU.md](MULTI_GPU.md#tuning-options) |
 | `STRATA_SPLIT_UNIFORM` | on / off | NVIDIA and AMD | [MULTI_GPU.md](MULTI_GPU.md) |
 | `STRATA_SPLIT_WAIT_MS` | number | NVIDIA and AMD | [MULTI_GPU.md](MULTI_GPU.md) |
 | `STRATA_SSD_GBPS` | number | NVIDIA and AMD | [DETAILS.md](DETAILS.md) |

@@ -2,8 +2,8 @@
 // One design for the proposals in PRs #1787 (list), #2615 (edit, regenerate, undo) and issue #3823 (rewind asks: here or a branch);
 // the pure part is serve/web/history.js, the browser store is serve/web/chatstore.js.
 //
-// Both are opt-in (Chat settings > Chats) and off by default: off, the page keeps the one chat it always had, with "New chat"
-// clearing it (and an Undo). Nothing here goes to the server.
+// The sidebar and editing are optional. Folder switches keep separate local
+// project conversations even when only the active conversation is shown.
 //
 // This file is loaded before app.js and uses its globals when its functions run: $, esc, icon, node, toast, store, settings,
 // messages, attachments, busy, pending, setBusy, renderChat, renderAttachments, autosize, generateReply, releasePending.
@@ -22,6 +22,119 @@ const node = (tag, cls, text) => {
 // ------------------------------------------------------------------ state
 let listOn = false;                  // the saved-chats list is on
 let chats = [], chat = null, chatId = "";
+let singleFolder = null, singleId = H.newChat().id, archiveReady, viewGeneration = 0;
+const drafts = new Map();
+const openArchive = () => archiveReady ||= chatStore.start();
+// The signed Windows picker encodes [resolved path, device, directory ID]
+// before the dot. Its signature is renewed whenever Strata starts. This key
+// is for local history only. Tools always require the freshly verified token.
+function projectKey(folder) {
+  if (!folder?.path) return "";
+  const part = folder.token?.split(".")[0] || "";
+  return JSON.stringify([folder.path.replaceAll("/", "\\").toLowerCase(), part]);
+}
+function currentFolder() { return listOn ? chat?.projectFolder : singleFolder; }
+function currentChatId() { return listOn ? chatId : singleId; }
+function loadSingleChat() {
+  const saved = store.get("chat", []);
+  const view = saved[0]?._strataView;
+  singleFolder = view ? view.folder : store.get("singleChatProject", null);
+  if (view) { singleId = view.id; delete saved[0]._strataView; }
+  return saved;
+}
+function saveSingleChat() {
+  const saved = H.cleanMessages(messages);
+  // Keep the visible transcript and its exact scope together, even across
+  // tabs or a failed second localStorage write. Keep the legacy array format.
+  if (saved.length) saved[0]._strataView = {id: singleId, folder: singleFolder};
+  if (store.set("chat", saved)) store.set("singleChatProject", singleFolder);
+  else toast("warn", "تعذّر حفظ المحادثة في المتصفح", "مساحة التخزين المحلية غير كافية.");
+}
+function detachComposer(nextId) {
+  const prev = currentChatId();
+  if (prev === nextId) return;
+  releasePending();
+  if (panel) closePanel();
+  clearUndo();
+  clearToolMedia();
+  viewGeneration++;
+  if ($("input").value || attachments.length) drafts.set(prev, {text: $("input").value, attachments});
+  else drafts.delete(prev);
+  const restored = drafts.get(nextId);
+  drafts.delete(nextId);
+  $("input").value = restored?.text || "";
+  attachments = restored?.attachments || [];
+  renderAttachments();
+  autosize();
+}
+function singleRecord() {
+  return {id: singleId, title: chats.find(c=>c.id===singleId)?.title || singleFolder?.name || "", time: Date.now(),
+          projectFolder: singleFolder, messages};
+}
+async function projectRecords() {
+  const mode = listOn;
+  await openArchive();
+  if (chatStore.usable) {
+    const saved = await chatStore.all();
+    if (mode === listOn) chats = saved;
+  }
+}
+function keepSingle() {
+  if (!singleFolder && !messages.length) return;
+  const before = singleRecord();
+  const i = chats.findIndex(c=>c.id===singleId);
+  if (i < 0) chats.push(before); else chats[i] = before;
+  chatStore.put(H.cleanChat(before));
+}
+function containsOtherProject(record, folder) {
+  return record?.messages.some(m=>m.verificationProject && m.verificationProject !== folder.path);
+}
+async function separateLegacyProjects() {
+  const folder = currentFolder();
+  if (!folder || !containsOtherProject({messages}, folder)) return;
+  const id = currentChatId();
+  if (!listOn) await projectRecords();
+  if (!busy && currentChatId()===id && currentFolder()===folder) activateProject(folder, false, true);
+}
+// All changes below are synchronous. A cancelled picker or a chat change while
+// its directory listing is in flight leaves the current conversation intact.
+function activateProject(folder, empty, legacy = false) {
+  const key = projectKey(folder);
+  const same = key === projectKey(currentFolder());
+  let target = same ? (listOn ? chat : singleRecord()) : null;
+  if (!same && !empty) {
+    target = chats.filter(c=>projectKey(c.projectFolder)===key)
+      .sort((a,b)=>b.time-a.time)[0];
+  }
+  // A pre-upgrade transcript could contain several projects. Do not resume
+  // a mixed record automatically, and leave its original available in history.
+  const mixed = containsOtherProject(target, folder);
+  if (mixed || (empty && target?.projectFolder?.hadFiles !== false && target?.messages.length)) target = null;
+  if (!listOn && (!target || target.id !== singleId)) keepSingle();
+  const resumed = !!target;
+  if (!target) {
+    target = {...H.newChat(), title: folder.name};
+    if (listOn) chats.push(target);
+  }
+  target.projectFolder = {...folder, hadFiles: !empty};
+  target.time = Date.now();
+  if (listOn) {
+    if (same && target===chat) {
+      chatStore.put(H.cleanChat(chat));
+      window.syncProjectFolder?.();
+    } else showChat(target);
+  } else {
+    detachComposer(target.id);
+    singleId = target.id;
+    singleFolder = target.projectFolder;
+    messages = target.messages;
+    saveSingleChat();
+    renderChat();
+  }
+  const label = legacy || mixed ? "حُفظت المحادثة المختلطة وبدأت محادثة مستقلة" :
+    resumed ? "تم فتح المشروع السابق" : empty ? "مشروع جديد · المجلد فارغ" : "مجلد فيه ملفات · محادثة مستقلة";
+  toast("info", label, folder.path);
+}
 let sidebarQuery = "", sidebarOpen = true;
 let undoState = null;                // one change, in memory until a new question, another chat or a reload
 let panel = null;                    // the open "Rewind to here" panel or answer editor: {kind, index, el}
@@ -40,7 +153,7 @@ function setMessages(next) {
   if (chat) chat.messages = next;
 }
 function saveChat() {
-  if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }   // off: one chat, as before
+  if (!listOn) { saveSingleChat(); return; }
   chat.time = Date.now();
   chatStore.put(H.cleanChat(chat));
   renderSidebar();
@@ -48,24 +161,15 @@ function saveChat() {
 function stillWriting() { toast("warn", tr("busy.stillWriting", "Still writing"), tr("busy.stopFirst", "Stop the answer first.")); }
 
 // ------------------------------------------------------------------ the saved-chats list (#1787)
-// Turning the list on: the chat on the screen becomes the first record. Only when the switch is flipped in this visit: on a page
-// load the list is the list, so a fresh chat stays empty and the single chat of before ("strata.chat") is read once, when the
-// store is empty.
+// Keep the active project across changes to the sidebar preference.
 async function openChats(fromScreen) {
-  await chatStore.start();
-  chats = await chatStore.all();
-  if (!chats.length) {
-    const old = fromScreen ? messages : store.get("chat", []);
-    if (old.length) {
-      const c = {...H.newChat(), messages: old, time: old[old.length - 1].time || Date.now(),
-        projectFolder: store.get("singleChatProject", null)};
-      chats = [c];
-      chatStore.put(H.cleanChat(c));                    // the migrated chat is a record like the others
-    }
-  }
-  chat = chats.find((c) => c.id === store.get("chatId", "")) || chats[0] || H.newChat();
+  await projectRecords();
+  if (fromScreen || !chats.length) keepSingle();
+  const wanted = fromScreen ? singleId : store.get("chatId", "");
+  chat = chats.find((c) => c.id === wanted) || (fromScreen ? H.newChat() : chats[0] || H.newChat());
   if (!chats.includes(chat)) chats.push(chat);
   chatId = chat.id;
+  store.set("chatId", chatId);
   setMessages(chat.messages);
 }
 async function setChatList(on, fromScreen) {
@@ -75,10 +179,11 @@ async function setChatList(on, fromScreen) {
   if (!on) {                                             // off writes the single chat, so a reload shows the chat you were in
     if (chat) {
       messages = chat.messages;
-      store.set("singleChatProject", chat.projectFolder || null);
+      singleFolder = chat.projectFolder || null;
+      singleId = chat.id;
     }
     chat = null;
-    store.set("chat", H.cleanMessages(messages));
+    saveSingleChat();
     renderChat();
     return;
   }
@@ -99,6 +204,7 @@ function chatItem(c) {
     `<button class="st-btn st-btn--icon" data-rename aria-label="${esc(tr("sidebar.rename", "Rename this chat"))}" title="${esc(tr("sidebar.renameShort", "Rename"))}">${icon("edit")}</button>` +
     `<button class="st-btn st-btn--icon" data-delete aria-label="${esc(tr("sidebar.delete", "Delete this chat"))}" title="${esc(tr("sidebar.deleteShort", "Delete"))}">${icon("trash")}</button>` +
     `</span>`;
+  if (c.projectFolder) row.querySelector("[data-open-chat]").title = t + "\n" + c.projectFolder.path;
   return row;
 }
 function renderSidebar() {
@@ -121,6 +227,7 @@ function renderSidebar() {
 }
 
 function showChat(c) {
+  detachComposer(c.id);
   clearUndo();
   chat = c; chatId = c.id; messages = c.messages;
   store.set("chatId", chatId);
@@ -146,6 +253,20 @@ function startChat() {
   $("input").focus();
   toast("info", tr("chat.newToast", "New chat"), tr("chat.newToastText", "The one you were in is in the list on the left."), 6000,
         {label: tr("undo", "Undo"), run: () => openChat(prev)});
+}
+// bring a saved chat back: a file the composer's save wrote (or any .md in that shape) becomes a chat in the list
+function importChats(files) {
+  for (const file of files || []) {
+    if (busy) { stillWriting(); return; }
+    file.text().then((text) => {
+      const c = H.parseChatMarkdown(text);
+      if (!c) { toast("warn", tr("sidebar.importFailed", "Nothing to bring back"), tr("sidebar.importFailedText", "This file has no chat turns in it. Choose a file saved with “Save this chat as Markdown”."), 6000); return; }
+      c.title = file.name.replace(/\.(md|markdown|txt)$/i, "");
+      chats.push(c);
+      showChat(c);
+      toast("info", tr("sidebar.imported", "Chat brought back"), file.name, 6000);
+    }, () => toast("warn", tr("sidebar.importFailed", "Nothing to bring back"), file.name, 6000));
+  }
 }
 function deleteChat(c) {
   if (busy && c.id === chatId) { stillWriting(); return; }
@@ -181,7 +302,9 @@ function renameChat(row, c) {
     if (keep) { c.title = input.value.trim(); chatStore.put(H.cleanChat(c)); }
     renderSidebar();
   };
+  const imeKey = StrataIme.watch(input);              // Enter and Escape inside an IME conversion are the IME's (#5071)
   input.addEventListener("keydown", (e) => {
+    if (imeKey(e)) return;
     if (e.key === "Enter") { e.preventDefault(); finish(true); }
     else if (e.key === "Escape") { e.preventDefault(); finish(false); }
   });
@@ -337,9 +460,11 @@ function editAnswerAt(i) {
   box.querySelector("[data-edit-cancel]").textContent = tr("cancel", "Cancel");
   save.onclick = () => saveAnswerEdit(i, input.value);
   box.querySelector("[data-edit-cancel]").onclick = closePanel;
+  const imeKey = StrataIme.watch(input);              // an Escape that cancels an IME conversion does not close the editor (#5071)
   input.onkeydown = (e) => {
+    if (imeKey(e)) return;
     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePanel(); }
-    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) { e.preventDefault(); save.click(); }
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save.click(); }
   };
   el.dataset.editing = "true";
   el.appendChild(box);
@@ -434,9 +559,11 @@ function branchHere(i) {
 }
 
 // ------------------------------------------------------------------ wiring (called once by app.js)
-function initChats() {
+async function initChats() {
   $("sidebar-toggle").onclick = () => setSidebar(!sidebarOpen, true);
   $("sidebar-new").onclick = startChat;
+  $("sidebar-import").onclick = () => $("sidebar-import-file").click();
+  $("sidebar-import-file").addEventListener("change", (e) => { importChats(e.target.files); e.target.value = ""; });
   $("sidebar-search").addEventListener("input", () => { sidebarQuery = $("sidebar-search").value; renderSidebar(); });
   $("sidebar-list").addEventListener("click", (e) => {
     // a click inside the rename field is caret placement, not a click on the row: the row's handler would open the chat,
@@ -452,4 +579,6 @@ function initChats() {
   });
   // a narrow screen starts with the list closed so the chat has room
   setSidebar(store.get("sidebar", true) && !matchMedia("(max-width: 760px)").matches, false);
+  if (settings.chatList) await setChatList(true, false);
+  await separateLegacyProjects();
 }

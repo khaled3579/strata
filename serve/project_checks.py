@@ -106,9 +106,17 @@ def check_settings(root, update=None):
             saved = {**previous} if isinstance(previous, dict) else {}
             if update.get("automatic") is True:
                 saved.pop("commands", None)
-            else:
+            elif "commands" in update:
                 rows = command_rows(root, update.get("commands"))
                 saved["commands"] = [{"argv": argv, "cwd": cwd} for _, cwd, argv in rows]
+            if "smoke" in update:
+                smoke = update["smoke"]
+                if smoke is None:
+                    saved.pop("smoke", None)
+                else:
+                    if smoke is not False:
+                        smoke = smoke_plan(root, {"smoke": smoke}, {})
+                    saved["smoke"] = smoke
             if not saved:
                 (root / SETTINGS_FILE).unlink(missing_ok=True)
                 data = None
@@ -131,12 +139,21 @@ def check_settings(root, update=None):
             effective = detected if automatic else configured_commands(root, data)
         except ValueError as exc:
             effective, error = detected, str(exc)
+            config = {}
+
+        smoke_override = config.get("smoke") if isinstance(config, dict) else None
+        try:
+            package = read_json(root / "package.json") if (root / "package.json").is_file() else {}
+            detected_smoke = smoke_plan(root, {}, package)
+        except (OSError, ValueError) as exc:
+            detected_smoke, detection_error = None, detection_error or str(exc)
 
         def describe(rows):
             return [{"argv": argv, "cwd": cwd, "kind": check_kind(argv)} for _, cwd, argv in rows]
 
         return {"version": hashlib.sha256(data).hexdigest() if data is not None else "automatic", "automatic": automatic,
                 "detected": describe(detected), "commands": describe(effective),
+                "detected_smoke": detected_smoke, "smoke": smoke_override,
                 "error": error or detection_error}
 
 
@@ -231,7 +248,7 @@ def stage_python(python):
     for item in [source / "python.exe", *source.glob("*.dll")]:
         if item.is_file():
             shutil.copyfile(item, python / item.name)
-    for name in ("DLLs", "Lib"):
+    for name in ("DLLs", "Lib", "tcl"):
         if (source / name).is_dir():
             shutil.copytree(source / name, python / name, ignore=shutil.ignore_patterns("site-packages", "__pycache__"))
 
@@ -333,7 +350,7 @@ def run_checks(root, config, cancel, timeout):
             work = scratch / "Project"
             revision, skipped = snapshot(root, work, cancel)
             commands = discover(work)
-            smoke_enabled = config.get("browser_smoke") is True
+            smoke_enabled = config.get("startup_smoke", config.get("browser_smoke")) is True
             if not commands and not smoke_enabled:
                 return {"status": "unsupported", "revision": revision,
                         "message": "No build or tests detected. Set commands in .strata-checks.json."}
@@ -395,19 +412,21 @@ def run_checks(root, config, cancel, timeout):
                         cmake_ready = result["status"] == "passed"
                     result["seconds"] = round(time.monotonic() - started, 1)
             if smoke_enabled:
-                row = {"check": "Browser smoke test", "kind": "smoke"}
+                row = {"check": "Startup smoke test", "kind": "smoke", "mode": "unknown"}
                 try:
                     settings = read_json(work / SETTINGS_FILE) if (work / SETTINGS_FILE).is_file() else {}
                     package = read_json(work / "package.json") if (work / "package.json").is_file() else {}
                     if not isinstance(settings, dict):
                         raise ValueError("Project check settings must be a JSON object.")
+                    launch = smoke_plan(work, settings, package)
                     if settings.get("smoke") is False:
-                        results.append({**row, "status": "skipped", "output": "Browser smoke test disabled for this project."})
+                        results.append({**row, "status": "skipped", "optional": True,
+                                        "output": "Startup smoke test disabled for this project."})
                     elif any(r["kind"] == "build" and r["status"] != "passed" for r in results):
-                        results.append({**row, "status": "skipped", "output": "The build did not pass."})
+                        results.append({**row, "mode": launch["mode"] if launch else "unknown",
+                                        "status": "skipped", "output": "The build did not pass."})
                     else:
-                        results.append(run_smoke(work, scratch, config,
-                                                 smoke_plan(work, settings, package), cancel, deadline))
+                        results.append(run_smoke(work, scratch, config, launch, cancel, deadline))
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     results.append({**row, "status": "setup_failed", "output": str(error)[:1500]})
             for row in results:
@@ -415,7 +434,8 @@ def run_checks(root, config, cancel, timeout):
                     row["detail"] = row["output"]
             if not results:
                 return {"status": "unsupported", "revision": revision, "message": "No checks configured."}
-            return {"status": "passed" if all(r["status"] == "passed" for r in results) else "incomplete",
+            return {"status": "passed" if any(r["status"] == "passed" for r in results)
+                    and all(r["status"] == "passed" or r.get("optional") for r in results) else "incomplete",
                     "revision": revision,
                     "isolation": "Windows AppContainer (offline)", "skipped_links": skipped, "checks": results}
     finally:
@@ -426,7 +446,7 @@ class ProjectChecks:
     name = "project_checks"
     status = "ready"
     verification_report = True
-    tools = [{"name": "run", "description": "Detect and run this project's build and tests on a fresh offline Windows snapshot. Returns actual exit codes and diagnostic output.",
+    tools = [{"name": "run", "description": "Detect and run the project's build, tests, and supported startup check in offline Windows isolation. Returns exit codes and diagnostic output.",
               "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}}]
 
     def __init__(self, root, config):

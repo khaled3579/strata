@@ -1,0 +1,13 @@
+[
+  {
+    "config": "G:/strata/Strata-0.2.13/strata-iq3_s.json"
+  },
+  {
+    "config": "models/DatKurai-Coder-Uncen-IQ1_M/strata-datkurai-coder-uncen-iq1_m.json",
+    "offline": true
+  },
+  {
+    "config": "models/OrcaRouter-IQ3_XXS/strata-orca-iq3_xxs.json",
+    "offline": true
+  }
+]

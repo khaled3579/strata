@@ -177,14 +177,24 @@ void format_round_trip(const std::string& dir, const k::PleFormatInfo& f, uint32
     for (uint32_t i = 0; i < rows; ++i) want[i] = rng() % rows;
     want[0] = 0;
     want[1] = rows - 1;
-    for (k::PleIo mode : {k::PleIo::Direct, k::PleIo::Mmap}) {
-        const char* name = mode == k::PleIo::Direct ? "direct" : "mmap";
+    const char* modes[] = {"direct", "mmap",
+#if defined(_WIN32)
+                           "direct-to-RAM",
+#endif
+    };
+    for (size_t arm = 0; arm < sizeof modes / sizeof modes[0]; ++arm) {
+        const char* name = modes[arm];
+        const k::PleIo mode = arm == 0 ? k::PleIo::Direct : k::PleIo::Mmap;
         k::PleTable t;
         std::string err;
         k::PleIoOptions io;
         io.mode = mode;
         io.max_inflight = 8;
         io.cache_rows = 0;
+        if (arm == 2) {
+            io.lock = true;
+            io.direct_ram_budget = 64u << 20;
+        }
         CHECK(t.open(path, err, io), "%s: open in %s mode: %s", f.name, name, err.c_str());
         if (g_fail) break;
         CHECK(std::strcmp(t.format(), f.name) == 0, "%s: format() says \"%s\"", f.name, t.format());

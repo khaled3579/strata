@@ -3,15 +3,89 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
-const {spawn} = require("node:child_process");
+const {execFileSync, spawn} = require("node:child_process");
 const {setTimeout: delay} = require("node:timers/promises");
 
-async function smoke(input, work, port = 4173, browserPath) {
-  const settings = JSON.parse(fs.readFileSync(path.join(input, "launch.json"), "utf8"));
+function launchApp(input, work, settings, port = 4173) {
+  const [tool, ...args] = settings.argv;
+  const node = path.join(input, "Node/node.exe");
+  const python = path.join(settings.pythonHome || path.join(input, "Python"), "python.exe");
+  const commands = {node: [node], npm: [node, path.join(input, "npm/bin/npm-cli.js")], python: [python, "-E", "-s", "-X", "utf8"]};
+  if (tool !== "exe" && !Object.hasOwn(commands, tool)) throw Error("Unsupported launch tool.");
+  const cwd = path.join(work, settings.cwd);
+  const [program, ...prefix] = tool === "exe" ? [path.join(cwd, args.shift())] : commands[tool];
+  return spawn(program, [...prefix, ...args.map(arg => arg.replaceAll("{port}", String(port)))], {
+    cwd, windowsHide: settings.mode !== "desktop",
+    env: {...process.env, HOST: "127.0.0.1", PORT: String(port), CI: "true", npm_config_offline: "true",
+      PATH: [path.dirname(node), path.dirname(python), process.env.PATH].join(path.delimiter)},
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function completion(child) {
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("close", (code, signal) => resolve({code, signal}));
+  });
+}
+
+function capture(streams) {
+  let output = "";
+  for (const stream of streams) {
+    stream.setEncoding("utf8");
+    stream.on("data", text => { output = (output + text).slice(-1600); });
+  }
+  return () => output.trim();
+}
+
+function windowProbe(input, pid) {
+  const powershell = path.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+  return spawn(powershell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+    path.join(input, "window.ps1"), String(pid)], {windowsHide: true, stdio: ["ignore", "pipe", "pipe"]});
+}
+
+async function startup(input, work, settings, {start = launchApp, findWindow = windowProbe, timeout = 15000} = {}) {
+  let app, probe, timer;
+  let logs = () => "";
+  const annotate = message => [message, logs()].filter(Boolean).join("\n");
+  try {
+    app = start(input, work, settings);
+    logs = capture([app.stdout, app.stderr]);
+    let done = completion(app);
+    if (settings.mode === "desktop" && app.pid) {
+      probe = findWindow(input, app.pid);
+      const readProbe = capture([probe.stdout]);
+      const readError = capture([probe.stderr]);
+      done = Promise.race([done, completion(probe).then(({code}) => {
+        if (code === 0) return {title: JSON.parse(readProbe()).title};
+        if (code === 1) return {noWindow: true};
+        throw Error(readError() || "The desktop window probe could not run.");
+      })]);
+    }
+    const result = await Promise.race([done, new Promise(resolve => { timer = setTimeout(() => resolve({timedOut: true}), timeout); })]);
+    if (result.timedOut || result.noWindow) return {status: "failed", output: annotate(settings.mode === "desktop"
+      ? "No visible application window appeared within the startup limit." : "The command did not finish within the startup limit.")};
+    if (Object.hasOwn(result, "title")) return {status: "passed", title: result.title};
+    const exit = Number.isInteger(result.code) ? {exit_code: result.code} : {};
+    if (settings.mode === "cli" && result.code === 0) return {status: "passed", ...exit};
+    return {status: "failed", ...exit, output: annotate(settings.mode === "desktop"
+      ? `The application exited (${result.code ?? result.signal}) before displaying a window.`
+      : `The command exited with ${result.code ?? result.signal}.`)};
+  } catch (err) {
+    return {status: "setup_failed", output: annotate(err.message)};
+  } finally {
+    clearTimeout(timer);
+    if (probe) probe.kill();
+    if (app) app.kill();
+  }
+}
+
+async function smoke(input, work, port = 4173, browserPath, settings = JSON.parse(fs.readFileSync(path.join(input, "launch.json"), "utf8"))) {
   const origin = `http://127.0.0.1:${port}`;
   const url = new URL(settings.page, origin);
   const report = {status: "setup_failed", page: url.pathname, browser_errors: []};
-  let browser, app, staticServer, startup = "";
+  let browser, app, staticServer, launchError = "";
+  let logs = () => "";
   function error(message) {
     if (report.browser_errors.length < 5) report.browser_errors.push(String(message).slice(0, 600));
   }
@@ -44,21 +118,9 @@ async function smoke(input, work, port = 4173, browserPath) {
         staticServer.listen(port, "127.0.0.1", resolve);
       });
     } else {
-      const [tool, ...args] = settings.argv;
-      const node = path.join(input, "Node/node.exe");
-      const python = path.join(input, "Python/python.exe");
-      const commands = {node: [node], npm: [node, path.join(input, "npm/bin/npm-cli.js")], python: [python, "-E", "-s"]};
-      if (!Object.hasOwn(commands, tool)) throw Error("Unsupported launch tool.");
-      const [program, ...prefix] = commands[tool];
-      app = spawn(program, [...prefix, ...args.map(arg => arg.replaceAll("{port}", String(port)))],
-        {cwd: path.join(work, settings.cwd), windowsHide: true,
-        env: {...process.env, HOST: "127.0.0.1", PORT: String(port), CI: "true", npm_config_offline: "true",
-          PATH: [path.dirname(node), path.dirname(python), process.env.PATH].join(path.delimiter)},
-        stdio: ["ignore", "pipe", "pipe"]});
-      app.on("error", err => { startup = err.message; });
-      for (const stream of [app.stdout, app.stderr]) {
-        stream.on("data", bytes => { startup = (startup + bytes.toString()).slice(-1600); });
-      }
+      app = launchApp(input, work, settings, port);
+      app.on("error", err => { launchError = err.message; });
+      logs = capture([app.stdout, app.stderr]);
     }
     const page = await browser.newPage({serviceWorkers: "block"});
     await page.route("**/*", route => {
@@ -71,8 +133,8 @@ async function smoke(input, work, port = 4173, browserPath) {
         await fetch(url, {method: "HEAD", redirect: "manual", signal: AbortSignal.timeout(800)});
         break;
       } catch {
-        if (Date.now() >= until || (app && app.exitCode !== null)) {
-          throw Error("The application did not start on " + origin + ". " + startup);
+        if (Date.now() >= until || launchError || (app && app.exitCode !== null)) {
+          throw Error("The application did not start on " + origin + ". " + (launchError || logs()));
         }
         await delay(250);
       }
@@ -116,15 +178,28 @@ if (require.main === module) {
     try {
       fs.cpSync(path.join(input, "Project"), work, {recursive: true});
       const settings = JSON.parse(fs.readFileSync(path.join(input, "launch.json"), "utf8"));
-      const bases = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles].filter(Boolean);
-      const browser = [settings.browser && path.join(input, "Browser", settings.browser),
-        ...bases.map(base => path.join(base, "Microsoft/Edge/Application/msedge.exe"))].filter(Boolean).find(fs.existsSync);
-      report = browser ? await smoke(input, work, 4173, browser) :
-        {status: "setup_failed", output: "Microsoft Edge is unavailable in Windows Sandbox."};
+      if (settings.argv?.[0] === "python") {
+        settings.pythonHome = path.join(root, "Python");
+        fs.mkdirSync(settings.pythonHome);
+        const archive = path.join(root, "Python.zip");
+        fs.copyFileSync(path.join(input, "Python.zip"), archive);
+        const tar = path.join(process.env.SystemRoot, "System32", "tar.exe");
+        execFileSync(tar, ["-xf", archive, "-C", settings.pythonHome], {windowsHide: true, timeout: 30000});
+        fs.unlinkSync(archive);
+      }
+      if (settings.mode === "desktop" || settings.mode === "cli") {
+        report = await startup(input, work, settings);
+      } else {
+        const bases = [process.env["ProgramFiles(x86)"], process.env.ProgramFiles].filter(Boolean);
+        const browser = [settings.browser && path.join(input, "Browser", settings.browser),
+          ...bases.map(base => path.join(base, "Microsoft/Edge/Application/msedge.exe"))].filter(Boolean).find(fs.existsSync);
+        report = browser ? await smoke(input, work, 4173, browser, settings) :
+          {status: "setup_failed", output: "Microsoft Edge is unavailable in Windows Sandbox."};
+      }
     } catch (err) {
       report = {status: "setup_failed", output: String(err.message || err).slice(0, 1600)};
     }
     fs.writeFileSync(path.join(root, "Result/report.json"), JSON.stringify(report));
   })();
 }
-module.exports = {smoke};
+module.exports = {smoke, startup};

@@ -20,7 +20,12 @@ const ProjectVerification = (() => {
     links: ["Linked files and folders were excluded.", "استُبعدت الملفات والمجلدات المرتبطة."],
     dependency: ["Missing dependency", "تبعية مفقودة"],
     command: ["Command", "الأمر"],
-    smoke: ["Browser smoke test", "اختبار التشغيل في المتصفح"],
+    smoke: ["Startup smoke test", "اختبار التشغيل"],
+    smoke_web: ["Browser smoke test", "اختبار التشغيل في المتصفح"],
+    smoke_desktop: ["Desktop startup test", "اختبار فتح نافذة سطح المكتب"],
+    smoke_cli: ["Command-line smoke test", "اختبار تشغيل سطر الأوامر"],
+    window_title: ["Window title", "عنوان النافذة"],
+    exit_code: ["Exit code", "رمز الخروج"],
     browser_errors: ["Browser errors", "أخطاء المتصفح"],
   };
   const words = (key, ar) => (labels[key] || labels.incomplete)[ar ? 1 : 0];
@@ -91,6 +96,8 @@ const ProjectVerification = (() => {
     const build = rows.filter(row => row.kind === "build");
     const tests = rows.filter(row => row.kind === "test");
     const smoke = rows.find(row => row.kind === "smoke");
+    const smokeLabel = smoke?.mode === undefined ? "smoke_web"
+      : ["web", "desktop", "cli"].includes(smoke.mode) ? `smoke_${smoke.mode}` : "smoke";
     const counted = tests.filter(row => Number.isInteger(row.test_count));
     const sum = counted.reduce((n, row) => n + row.test_count, 0);
     const missing = rows.filter(row => !["passed", "failed"].includes(row.status));
@@ -105,11 +112,13 @@ const ProjectVerification = (() => {
       ${revision ? `data-verification-revision="${esc(revision)}" data-verification-project="${esc(project)}"` : ""}>
       <header>${icon("check", "st-icon st-icon--sm")} <strong>${label("title")}</strong><span>${label(report.status)}</span></header>
       ${report.status === "running" ? "" : `<dl>${metric("build", label(status(build)))}${metric("test", label(status(tests)))}${metric("count", count)}
-        ${smoke ? metric("smoke", label(smoke.status)) : ""}</dl>`}
+        ${smoke ? metric(smokeLabel, label(smoke.status)) : ""}</dl>`}
       ${report.message ? `<p dir="auto">${esc(report.message)}</p>` : ""}
       ${smoke ? `<div class="verification-smoke">
         ${smoke.page ? `<p dir="auto"><bdi><code>${esc(smoke.page)}</code></bdi>${smoke.http ? ` · HTTP ${esc(smoke.http)}` : ""}
           ${smoke.title ? ` · <bdi>${esc(smoke.title)}</bdi>` : ""}</p>` : ""}
+        ${smoke.mode === "desktop" && smoke.title ? `<p dir="auto">${label("window_title")} · <bdi>${esc(smoke.title)}</bdi></p>` : ""}
+        ${Number.isInteger(smoke.exit_code) ? `<p dir="auto">${label("exit_code")} · <bdi>${esc(smoke.exit_code)}</bdi></p>` : ""}
         ${smoke.detail ? `<p dir="auto">${esc(smoke.detail)}</p>` : ""}
         ${smoke.browser_errors?.length ? `<details><summary>${label("browser_errors")} (${fmt(smoke.browser_errors.length)})</summary>
           <ul>${smoke.browser_errors.map(error => `<li dir="auto">${esc(error)}</li>`).join("")}</ul></details>` : ""}

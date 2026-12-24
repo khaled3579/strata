@@ -59,6 +59,20 @@ int main() {
     check(auto_conversation_cache_mib(GiB(40), 2560) == 8192, "capped at 8 GiB");
     check(auto_conversation_cache_mib(GiB(1000), 0) == 8192, "a big server: still the cap");
     check(auto_conversation_cache_mib(GiB(40), 1000000) == 0, "a floor above the RAM: off, no underflow");
+    const auto MiB = [](uint64_t n) { return n << 20; };
+    const uint64_t budget = MiB(3840), snapshot = MiB(4410), floor = MiB(2560);
+    check(auto_conversation_cache_growth(budget, snapshot, 0, snapshot, floor, snapshot + floor) == MiB(4608),
+          "automatic cache grows just enough for the snapshot when the floor fits");
+    check(auto_conversation_cache_growth(budget, snapshot, 0, snapshot, floor, snapshot + floor - 1) == budget,
+          "automatic cache cannot spend the RAM floor");
+    check(auto_conversation_cache_growth(budget, snapshot, 0, snapshot, floor, {}) == budget,
+          "unknown RAM cannot grow the budget");
+    check(auto_conversation_cache_growth(budget, MiB(226), snapshot, MiB(12), floor, floor + MiB(12)) == MiB(4864),
+          "the held snapshot counts against the budget and only the new bytes against free RAM");
+    check(auto_conversation_cache_growth(budget, GiB(8), 1, 0, floor, GiB(40)) == budget,
+          "held and incoming bytes cannot cross the automatic cap");
+    check(auto_conversation_cache_growth(0, snapshot, 0, snapshot, floor, GiB(40)) == 0,
+          "an off cache stays off");
     // Test the real provider without assuming any particular amount of free RAM.
     const auto available = available_host_bytes();
     check(!available || conversation_memory_admit(available, 0, 0), "provider returns bytes or unknown");

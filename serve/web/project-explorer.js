@@ -26,16 +26,20 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
   let nativeMode = false;
 
   function chatFolder() {
-    return listOn ? chat?.projectFolder : store.get("singleChatProject", null);
+    return currentFolder();
+  }
+
+  function projectRequest(action, body, signal) {
+    return fetch(`project/${action}`, {
+      method: "POST",
+      headers: headers(true),
+      body: JSON.stringify(body),
+      signal,
+    });
   }
 
   async function localRequest(action, parts, extra = {}) {
-    const token = root?.handle.token;
-    const response = await fetch(`project/${action}`, {
-      method: "POST",
-      headers: headers(true),
-      body: JSON.stringify({token, parts, ...extra}),
-    });
+    const response = await projectRequest(action, {token: root?.handle.token, parts, ...extra});
     if (!response.ok) {
       const result = await response.json();
       throw new Error(result.error?.message || "Could not access the project.");
@@ -43,7 +47,33 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
     return response;
   }
 
+  window.savedStrataProject = chatFolder;
   window.projectFolderForChat = () => nativeMode ? chatFolder() : null;
+  const expired = "انقطع اتصال المشروع. اضغط على اسم المجلد واختره مجددًا قبل إرسال الطلب.";
+  function toolStatus() {
+    if (!root?.handle.token) return;
+    storageStatus.textContent = settings.mcp === false
+      ? "أدوات المشروع معطّلة. فعّل MCP من إعدادات المحادثة."
+      : root.invalid ? expired : root.validated ? "أدوات المشروع متصلة" : "جارٍ التحقق من المجلد…";
+    storageStatus.dir = "rtl";
+  }
+  window.checkProjectFolderForChat = async (signal) => {
+    const folder = window.projectFolderForChat();
+    if (!folder) return null;
+    const response = folder.token && await projectRequest("entries", {token: folder.token, parts: []}, signal);
+    if (!response?.ok || folder.token !== chatFolder()?.token || folder.token !== root?.handle.token) {
+      if (root?.handle.token === folder.token) {
+        root.invalid = true;
+        toolStatus();
+      }
+      setOpen(true);
+      throw new Error(expired);
+    }
+    const {entries} = await response.json();
+    if (folder.token !== chatFolder()?.token || folder.token !== root?.handle.token) throw new Error(expired);
+    if (entries.length) folder.hadFiles = true;
+    return {...folder, empty: !entries.length};
+  };
   window.refreshProjectTree = refreshTree;
   window.syncProjectFolder = () => {
     if (!mcpInfo.project_picker) return;
@@ -51,7 +81,7 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
     pick.disabled = folderAction || !!busy;
     const folder = chatFolder();
     ProjectCheckSettings.sync(folder && mcpInfo.project_checks, !!busy);
-    if (root?.handle.token && folder?.token === root.handle.token) return;
+    if (root?.handle.token && folder?.token === root.handle.token) { toolStatus(); return; }
     if (!folder && !root && status.textContent === "Choose a folder for this chat.") return;
     storageStatus.textContent = "";
     if (folder) {
@@ -177,7 +207,12 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
     } catch (error) {
       if (branch !== root && !branch.row?.isConnected) return;
       if (root?.handle.token) {
-        branch.message.textContent = error.message;
+        if (branch === root) {
+          root.invalid = true;
+          renderEntries(root, []);
+          toolStatus();
+        }
+        branch.message.textContent = branch === root ? "" : error.message;
         return;
       }
       if (error.name === "NotAllowedError" || error.name === "NotFoundError") {
@@ -195,8 +230,15 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
       return;
     }
     if (branch !== root && !branch.row?.isConnected) return;
+    if (branch === root && root.handle.token) {
+      root.invalid = false;
+      root.validated = true;
+      if (handles.length && chatFolder()?.token === root.handle.token) chatFolder().hadFiles = true;
+      toolStatus();
+    }
     renderEntries(branch, handles);
-    branch.message.textContent = handles.length ? "" : "This folder is empty.";
+    branch.message.textContent = handles.length ? "" : branch === root && root.handle.token
+      ? "المجلد فارغ · يمكنك بدء مشروع جديد هنا" : "This folder is empty.";
   }
 
   function refreshBranch(branch) {
@@ -236,11 +278,12 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
     fileActions.reconcile();
     root = { handle, list: entries, message: status, parts: [], children: new Map() };
     name.hidden = false;
-    pick.title = handle.name;
+    pick.title = handle.path || handle.name;
     name.textContent = handle.name;
     pickLabel.textContent = "Change folder";
     pick.setAttribute("aria-label", "Change folder");
     setFolderAccess(connected);
+    toolStatus();
   }
 
   async function restoreFolder() {
@@ -263,26 +306,35 @@ import { projectFileActions, projectIcon } from "./project-file-actions.js";
   }
 
   pick.addEventListener("click", async event => {
-    if (!event.isTrusted || folderAction || (nativeMode && busy)) return;
+    if (!event.isTrusted || folderAction || busy) return;
     setFolderAction(true);
     storageStatus.textContent = "";
     try {
+      if (!nativeMode && !mcpInfo.servers?.length) await loadMcp();
       if (nativeMode) {
-        const selectedChat = listOn ? chat : null;
-        const singleChat = messages;
+        const id = currentChatId(), mode = listOn, selected = messages;
+        const changed = () => busy || mode !== listOn || id !== currentChatId() || selected !== messages;
         const response = await localRequest("pick", []);
         const {folder} = await response.json();
-        if (!folder) return;
-        if (selectedChat && chats.includes(selectedChat)) {
-          selectedChat.projectFolder = folder;
-          chatStore.put(H.cleanChat(selectedChat));
-        } else if (!listOn && !selectedChat && singleChat === messages) {
-          store.set("singleChatProject", folder);
-        }
-        window.syncProjectFolder();
+        if (!folder || changed()) { toolStatus(); return; }
+        const check = await projectRequest("entries", {token: folder.token, parts: []});
+        if (!check.ok) throw Error(expired);
+        const listing = await check.json();
+        if (!Array.isArray(listing.entries) || !folder.path || !folder.token) throw Error(expired);
+        if (!mode && !changed()) await projectRecords();
+        if (changed()) { toolStatus(); return; }
+        activateProject(folder, listing.entries.length === 0);
         return;
       }
+      const id = currentChatId(), old = root?.handle;
       const handle = await window.showDirectoryPicker({ ...readOnly, id: "strata-project" });
+      const same = old && await handle.isSameEntry(old).catch(()=>false);
+      if (busy || nativeMode || id !== currentChatId()) return;
+      if (!same) {
+        if (listOn) startChat();
+        else await $("new-btn").onclick();
+      }
+      if (busy || nativeMode) return;
       selectFolder(handle, true);
       storageStatus.textContent = "";
       try {

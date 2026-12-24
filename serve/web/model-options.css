@@ -1,0 +1,57 @@
+#model-options-btn { height:32px; gap:6px; flex:none; padding:0 10px; }
+#model-options-btn[hidden], #model-options [hidden] { display:none!important; }
+#model-options { width:min(860px,96vw); max-width:none; max-height:none; padding:0; border:1px solid var(--st-line); border-radius:18px;
+  background:var(--st-surface); color:var(--st-ink); margin:auto; font:14px/1.6 "Segoe UI",Tahoma,sans-serif; box-shadow:0 24px 84px #0004; }
+#model-options[open] { display:flex;flex-direction:column;max-height:94dvh; }
+#model-options::backdrop {background:rgb(8 16 24 / .53);backdrop-filter:blur(3px)}
+#model-options * {box-sizing:border-box;}
+#model-options header,#model-options footer {padding:14px 24px;background:var(--st-surface);flex:none}
+#model-options header,.mo-row {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+#model-options header {border-bottom:1px solid var(--st-line)}
+#model-options h2 {font-size:21px;font-weight:650;line-height:1.4;margin:0 0 2px;}
+#model-options small,#mo-meta {color:var(--st-ink-muted);font-size:13px;display:block;}
+#mo-limit {font-size:13px;font-weight:600;color:var(--st-ink-soft);margin:3px 0 10px;}
+#mo-meta {overflow-wrap:anywhere; margin:8px 1px;line-height:1.55;}
+#mo-body {padding:16px 24px;overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;}
+#model-options :is(button, input, select) {background:var(--st-surface); color:var(--st-ink);border:1px solid var(--st-line);border-radius:8px;padding:7px 10px;font:inherit;min-width:0;line-height:1.4;}
+#model-options :is(button,select,summary,input[type=checkbox]) {cursor:pointer}
+#model-options :is(input,button,select,summary):focus-visible {outline:2px solid var(--st-accent);outline-offset:1px;}
+#model-options button {white-space:nowrap;flex:none;background:var(--st-surface-2);font-weight:600;}
+#model-options button:hover {border-color:var(--st-accent);}
+#model-options :disabled {cursor:not-allowed;opacity:.48;}
+#model-options #mo-model {flex:1;font-weight:600;}
+#model-options #mo-close {font-size:22px;padding:0 10px;}
+#model-options .mo-mode {background:var(--st-accent-tint);border-radius:10px;padding:8px 12px;flex-wrap:wrap;margin:14px 0 4px;}
+#model-options .mo-mode label {display:flex; gap:8px; align-items:center;font-weight:600}
+#model-options input[type=checkbox] {accent-color:var(--st-accent);width:18px;height:18px;margin:0}
+#model-options details {border-top:1px solid var(--st-line);padding:10px 0 4px;margin-top:12px;}
+#model-options summary {font-size:16px;font-weight:650;padding:2px;color:var(--st-ink)}
+#model-options summary::marker {color:var(--st-accent-text)}
+#mo-presets {display:flex;flex-wrap:wrap;gap:7px;margin-top:8px}
+#mo-presets button {color:var(--st-accent-text);padding:4px 10px;font-size:13px;}
+.mo-grid {display:grid; grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;margin:10px 0;}
+.mo-grid label {display:flex;flex-direction:column;gap:4px;justify-content:space-between;min-width:0;}
+.mo-grid span {font-size:13px;font-weight:500;}
+.mo-grid :is(input,select) {font-variant-numeric:tabular-nums; width:100%;height:36px;}
+#model-options footer {border-top:1px solid var(--st-line);padding-block:12px;}
+#mo-hw {font:12px/1.7 Consolas, monospace; font-variant-numeric:tabular-nums; color:var(--st-ink-muted);text-align:right;white-space:pre-wrap;}
+#mo-fit {margin-top:2px;overflow-wrap:anywhere;}
+#mo-fit.mo-error {color:var(--st-danger-text,#c65140);}
+.mo-actions {margin-top:10px;justify-content:flex-start;}
+#model-options #mo-apply {background:var(--st-accent);border-color:var(--st-accent);color:var(--st-accent-ink);padding-inline:22px;}
+#model-options #mo-apply:enabled:hover {background:var(--st-accent-hover);}
+@media(max-width:1200px) {#model-options-btn span {display:none}}
+@media(max-width:680px) {
+  #model-options :is(header,footer),#mo-body {padding:9px 12px;}
+  .mo-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;}
+  #model-options {font-size:13px;}
+  #model-options .mo-mode {gap:5px;}
+  #model-options-btn {padding:0 6px;}
+  #model-options footer {max-height:34dvh;overflow:auto;}
+  #mo-hw {font-size:11px;}
+  #mo-fit {font-size:12px;}
+}
+@media(max-width:520px) {
+  .st-header:has(#model-options-btn:not([hidden])) #model-select {display:none;}
+  .st-header:has(#model-options-btn:not([hidden])) #model-options-btn {color:var(--st-accent-text);}
+}

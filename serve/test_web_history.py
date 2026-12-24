@@ -3,9 +3,10 @@ choice between "here" and a branch (#3823), and sending while an answer is writt
 
 The logic runs in Node (serve/test_web_history.js); what the page does in a real browser is in tools/webtest/browser_test.mjs
 (run here when WEBTEST_MODULES is set). These checks read the sources for what must hold whatever the code looks like:
-off is the page from before, and nothing about a chat goes to the server."""
+the sidebar is optional, project history is scoped locally and no history service is needed."""
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -16,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from serve.frontend import ChatTemplate
-from serve.server import ByteTokenizer, MockEngine, Service, serve
+from serve.server import ByteTokenizer, MockEngine, Service, ToolGuidance, serve
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = Path(__file__).parent / "web"
@@ -45,24 +46,44 @@ class OffIsThePageFromBefore(unittest.TestCase):
         self.assertIn('data-v="wait"', self.html)
         self.assertRegex(self.html, r'<aside class="chat-sidebar"[^>]*\bhidden>')              # no list until it is switched on
 
-    def test_the_browser_store_is_opened_only_for_the_list(self):
+    def test_the_browser_store_is_lazy_and_shared_by_projects_and_the_list(self):
         self.assertEqual(self.ui.count("chatStore.start()"), 1)
-        self.assertRegex(self.ui, r"async function openChats\(fromScreen\) \{\s*await chatStore\.start\(\);")
+        self.assertIn("const openArchive = () => archiveReady ||= chatStore.start();", self.ui)
+        self.assertRegex(self.ui, r"async function openChats\(fromScreen\) \{\s*await projectRecords\(\);")
+        self.assertIn("await openArchive();", self.ui)
+        self.assertIn("if (!mode && !changed()) await projectRecords();",
+                      (WEB / "project-explorer.js").read_text(encoding="utf-8"))
         self.assertEqual(len(re.findall(r"\bopenChats\(", self.ui)), 2)       # its definition and the one call, in setChatList
         self.assertNotIn("indexedDB", self.app, "the page's main script never touches the store")
-        self.assertIn("if (settings.chatList) await setChatList(true, false);", self.app)
+        self.assertIn("await initChats();", self.app)
+        self.assertIn("if (settings.chatList) await setChatList(true, false);", self.ui)
 
-    def test_with_the_list_off_one_chat_is_kept_as_before(self):
-        self.assertIn('if (!listOn) { store.set("chat", H.cleanMessages(messages)); return; }', self.ui)
+    def test_with_the_list_off_one_active_view_is_kept_with_its_folder(self):
+        self.assertIn('if (!listOn) { saveSingleChat(); return; }', self.ui)
+        self.assertIn('const saved = H.cleanMessages(messages);', self.ui)
+        self.assertIn('saved[0]._strataView = {id: singleId, folder: singleFolder}', self.ui)
+        self.assertIn('store.set("chat", saved)', self.ui)
+        self.assertIn('chatStore.put(H.cleanChat(before))', self.ui)
+        self.assertIn('projectKey(c.projectFolder)===key', self.ui)
+        self.assertIn('if (!same && !empty)', self.ui)
+        self.assertIn('detachComposer(target.id)', self.ui)
+        self.assertIn('await separateLegacyProjects();', self.ui)
         self.assertIn('$("new-btn").hidden = on;', self.ui)                  # only the list's own New chat shows while it is on
 
     def test_pictures_and_files_are_kept_as_names_only(self):
         self.assertIn("chatStore.put(H.cleanChat(chat))", self.ui)
         self.assertNotIn("chatStore.put(chat)", self.ui)
 
-    def test_nothing_about_a_chat_goes_to_the_server(self):
+    def test_only_inference_and_active_instructions_go_to_the_server(self):
+        guidance = re.findall(r'fetch\("chat/guidance",(.*?)\}\);', self.app, re.S)
+        self.assertEqual(len(guidance), 1)
+        self.assertEqual(re.sub(r"\s+", "", guidance[0]),
+                         '{method:"POST",headers:headers(true),signal:AbortSignal.timeout(5000),redirect:"error",'
+                         'body:JSON.stringify({token:turn.channel,id:note.id,text:note.text})')
         for name, src in (("app.js", self.app), ("chats-ui.js", self.ui), ("chatstore.js", self.store)):
             for call in re.findall(r'fetch\(\s*([^,)]+)', src):
+                if name == "app.js" and call == '"chat/guidance"':
+                    continue
                 if call != '"v1/chat/completions"':                    # the question itself, as ever
                     self.assertNotRegex(call, r"chat|histor", f"{name}: {call}")
 
@@ -92,6 +113,33 @@ class NothingOnTheServer(unittest.TestCase):
     def tearDownClass(cls):
         cls.httpd.shutdown()
         cls.httpd.server_close()
+
+    def test_guidance_is_scoped_ordered_and_delivered_once(self):
+        first, second = ToolGuidance(), ToolGuidance()
+        self.assertNotEqual(first.key, second.key)
+        for ident, text in (("a"*32, "one"), ("b"*32, "two"), ("a"*32, "one")):
+            self.assertTrue(first.push(ident, text))
+        self.assertEqual(second.take(), [])
+        self.assertEqual(first.take(), [("a"*32, "one"), ("b"*32, "two")])
+        self.assertTrue(first.push("a"*32, "one"))
+        self.assertEqual(first.take(), [])
+        with self.assertRaises(ValueError):
+            first.push("a"*32, "changed")
+        with self.assertRaises(ValueError):
+            first.push("c"*32, "x"*4097)
+        first.push("c"*32, "pending")
+        first.close()
+        self.assertFalse(first.push("d"*32, "late"))
+        self.assertEqual(first.take(), [])
+
+    def test_guidance_requires_same_origin_and_an_active_stream(self):
+        data = json.dumps({"token": "a"*32, "id": "b"*32, "text": "test"}).encode()
+        for origin, expected in ((self.base, 409), ("https://example.invalid", 403)):
+            req = urllib.request.Request(self.base + "/chat/guidance", data,
+                                         {"Origin": origin, "Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(req, timeout=5)
+            self.assertEqual(error.exception.code, expected)
 
     def test_the_scripts_are_served_and_there_is_no_chat_endpoint(self):
         for name in ("history.js", "chatstore.js", "chats-ui.js"):

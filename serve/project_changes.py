@@ -3,8 +3,10 @@
 from collections import OrderedDict
 from dataclasses import dataclass
 import difflib
+import hashlib
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
 import tempfile
@@ -17,6 +19,7 @@ from serve.project_checks import FILE_CHANGES
 MAX_FILE = 4 * 1024 * 1024
 MAX_ENTRIES = 512
 MAX_RECORD = 16 * 1024 * 1024
+FILE_SAVES = {"write_file", "append_file", "edit_file", "copy_file"}
 
 
 @dataclass(frozen=True)
@@ -104,6 +107,74 @@ def capture_operation(root, tool, args):
                 destination = checked_path(root, str(targets[1] / path.relative_to(targets[0])))
                 entries[destination] = capture(destination)
     return targets, entries
+
+
+def verify_save(root, tool, args, before, result):
+    """Confirm an acknowledged filesystem save against the selected project."""
+    if tool not in FILE_SAVES or (tool == "edit_file" and args.get("dryRun")):
+        return result
+    target = args.get("destination" if tool == "copy_file" else "path")
+    if not result["ok"]:
+        return result
+    try:
+        path = checked_path(root, target)
+        target = path.relative_to(root).as_posix()
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("the destination is not a regular file")
+        expected = None
+        suffix = False
+        if tool in ("write_file", "append_file"):
+            content = args.get("content")
+            if not isinstance(content, str):
+                raise ValueError("the requested contents are unavailable")
+            expected = content.encode("utf-8")
+            if tool == "append_file":
+                if path in before:
+                    old = before[path]
+                    expected = (old.data if old else b"") + expected
+                else:
+                    suffix = True  # The previous contents exceeded the undo capture limit.
+        with path.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino):
+                raise ValueError("the destination changed while opening it")
+            if expected is not None:
+                if suffix and info.st_size >= len(expected):
+                    stream.seek(-len(expected), os.SEEK_END)
+                if stream.read(len(expected) + 1) != expected:
+                    raise ValueError("the saved contents do not match the requested write")
+            elif tool == "copy_file":
+                source = checked_path(root, args.get("source"))
+                source_info = source.lstat()
+                if not stat.S_ISREG(source_info.st_mode):
+                    raise ValueError("the copy source is not a regular file")
+                with source.open("rb") as original:
+                    opened_source = os.fstat(original.fileno())
+                    if (source_info.st_dev, source_info.st_ino) != (opened_source.st_dev, opened_source.st_ino):
+                        raise ValueError("the copy source changed while opening it")
+                    if hashlib.file_digest(stream, "sha256").digest() != hashlib.file_digest(original, "sha256").digest():
+                        raise ValueError("the saved contents do not match the copy source")
+            elif (old := before.get(path)) and re.search(r"(?m)^@@ -\d", result["text"]):
+                if stream.read(len(old.data) + 1) == old.data:
+                    raise ValueError("the tool reported an edit, but the file contents did not change")
+            after = checked_path(root, str(path)).lstat()
+            if (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size) != (
+                    after.st_dev, after.st_ino, after.st_mtime_ns, after.st_size):
+                raise ValueError("the destination changed while checking it")
+    except FileNotFoundError:
+        text = f"error: File save could not be verified for {target}: the destination file was not found."
+    except (ValueError, OSError) as error:
+        text = f"error: File save could not be verified for {target}: {error}."
+    else:
+        line = "Destination file verified on disk"
+        if suffix:
+            line = "Appended text verified on disk"
+        elif expected is not None or tool == "copy_file":
+            line = "Contents verified on disk"
+        text = f"{line}: {target}\n\n{result['text']}"
+        return {**result, "text": text, "chars": result["chars"] + len(text) - len(result["text"])}
+    return {**result, "ok": False, "text": text, "chars": len(text), "truncated": False}
 
 
 def apply_states(current, desired):
@@ -213,9 +284,10 @@ class ChangeRecord:
     def run(self, tool, args, call):
         if tool not in FILE_CHANGES:
             return call(), None
+        args = args if isinstance(args, dict) else {}
         with self.history.lock:
             try:
-                targets, before = capture_operation(self.root, tool, args if isinstance(args, dict) else {})
+                targets, before = capture_operation(self.root, tool, args)
             except (ValueError, OSError) as error:
                 targets, before = [], {}
                 capture_error = str(error)
@@ -225,8 +297,10 @@ class ChangeRecord:
                 self.problem = "A file operation was interrupted. Its final changes could not be recorded."
                 self.history.remember(self)
                 raise
+            original_ok = result["ok"]
+            result = verify_save(self.root, tool, args, before, result)
             if not targets:
-                if not result["ok"]:
+                if not original_ok:
                     return result, None
                 self.problem = capture_error
             else:

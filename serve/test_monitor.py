@@ -207,7 +207,7 @@ class ConversationCacheCard(unittest.TestCase):
     RESTORE = "strata serve: conversation cache: restored 4000 tokens (exact) in 30.0 ms; parked=2 bytes=209715200\n"
 
     def test_the_log(self):
-        from serve.server import ConvCacheLog
+        from serve.server import ConvCacheLog, conversation_cache_view
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "strata.log"
@@ -222,8 +222,14 @@ class ConversationCacheCard(unittest.TestCase):
             self.assertEqual((st["last_event"], st["last_tokens"]), ("restored", 4000))
             with open(log, "a", encoding="utf-8") as f:   # the cut line is read once it is whole
                 f.write("che: dropped 1 superseded copy of this conversation; parked=1\n")
-            self.assertEqual(c.poll(str(log), start)["parked"], 1)
-            self.assertEqual(c.poll(str(log), log.stat().st_size)["parked"], 0)   # the engine started again
+                f.write("strata serve: conversation cache: automatic budget raised to 4608 MiB\n")
+            st = c.poll(str(log), start)
+            self.assertEqual(st["parked"], 1)
+            info = {"conversation_cache_mib": 3840, "conversation_cache_slots": 4}
+            self.assertEqual(conversation_cache_view(info, [], {}, st)["budget_mib"], 4608)
+            st = c.poll(str(log), log.stat().st_size)   # the engine started again
+            self.assertEqual(st["parked"], 0)
+            self.assertEqual(conversation_cache_view(info, [], {}, st)["budget_mib"], 3840)
             self.assertEqual(c.poll(None, None)["parked"], 0)
 
     def test_metrics(self):

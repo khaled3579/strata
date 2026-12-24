@@ -337,6 +337,17 @@ void full_session(int fmt, int mode, int experts) {
 int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
+    {
+        std::array<uint8_t, 256> source{}, destination{};
+        ConversationHostPark copies{4, {}};
+        for (size_t offset = 0; offset < source.size(); offset += 8) {
+            for (size_t i = 0; i < 8; ++i) source[offset + i] = static_cast<uint8_t>(offset + i);
+            copies.pieces.push_back({destination.data() + offset, source.data() + offset, 8});
+        }
+        check(!copies.copy(std::numeric_limits<uint64_t>::max()) && destination == decltype(destination){},
+              "copy workers respect an unavailable RAM floor before writing");
+        check(copies.copy(0) && source == destination, "copy workers finish every disjoint piece");
+    }
     for (int fmt : std::array<int,4>{kKvF16,kKvInt8,kKvQ4,3}) for (int mode : {0,1,2}) {
         if (fmt==3 && mode!=0) continue;
         Fixture f(fmt,mode);
@@ -366,6 +377,64 @@ int main() {
             ConversationKv a,b,restored;
             cuda_check(cudaDeviceSynchronize());
             check(conversation_kv_save(a,f.state,f.g,upto,index,err),"save A");
+#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906) && !defined(STRATA_GPU_METAL)
+            if (mode == 1 && upto > 4) {
+                ConversationKv deferred;
+                ConversationHostPark copies{4, {}};
+                check(conversation_kv_save(deferred, f.state, f.g, upto, index, err, 0, nullptr, &copies),
+                      "stage the streamed host suffix");
+                check(!copies.pieces.empty() && !copies.copy(std::numeric_limits<uint64_t>::max()),
+                      "background copy refuses an unavailable RAM floor");
+                ConversationKv lazy, fallback;
+                ConversationHostPark lazy_copy{4, {}}, fallback_copy{4, {}};
+                if (upto == 65) {
+                    lazy_copy.defer_suffix = fallback_copy.defer_suffix = true;
+                    check(conversation_kv_save(lazy, f.state, f.g, upto, index, err, 0, nullptr, &lazy_copy) &&
+                          conversation_kv_save(fallback, f.state, f.g, upto, index, err, 0, nullptr, &fallback_copy),
+                          "save only the writable prefix");
+                    check(!lazy_copy.tails.empty() && lazy.bytes() < a.bytes() &&
+                          !conversation_kv_validate(lazy, f.state, f.g, upto, index, err),
+                          "a prefix-only snapshot uses less RAM and fails ordinary validation");
+                    err.clear();
+                }
+                for (size_t i = 0; i < 4; ++i) {
+                    if (!f.sizes[i]) continue;
+                    const size_t prefix = f.sizes[i] / size_t(f.state.max_cells) * 4;
+                    std::vector<uint8_t> other(prefix, 0xab);
+                    cuda_check(cudaMemcpy(f.sources[i], other.data(), prefix, cudaMemcpyDefault));
+                }
+                check(copies.copy(0) && equal(a, deferred), "rewrite of the protected page preserves the snapshot bytes");
+                if (upto == 65) {
+                    check(!fallback_copy.materialize(std::numeric_limits<uint64_t>::max()) && fallback.bytes() < a.bytes(),
+                          "materialization checks RAM before allocating the missing suffix");
+                    check(fallback_copy.materialize(0) && equal(a, fallback), "materialize the untouched suffix for another request");
+                    check(conversation_kv_restore(lazy, f.state, f.g, upto, index, err, 4), "restore the saved prefix in place");
+                    cuda_check(cudaDeviceSynchronize());
+                    uint64_t hash = 0;
+                    check(conversation_kv_verify(a, f.state, f.g, upto, index, hash, err),
+                          "in-place restore leaves the complete authoritative K/V byte-exact");
+                    const size_t old_bytes = lazy.bytes();
+                    check(!lazy_copy.extend_prefix(64, 0) && lazy_copy.protected_cells == 4 && lazy.bytes() == old_bytes,
+                          "extension exceeding the foreground copy budget leaves the prefix unchanged");
+                    check(!lazy_copy.extend_prefix(8, std::numeric_limits<uint64_t>::max()) &&
+                          lazy_copy.protected_cells == 4 && lazy.bytes() == old_bytes,
+                          "extending the writable prefix respects the RAM floor");
+                    check(lazy_copy.extend_prefix(8, 0) && lazy_copy.protected_cells == 8 &&
+                          conversation_kv_validate(lazy, f.state, f.g, upto, index, err, 8),
+                          "save additional writable pages before overwriting them");
+                    for (size_t i = 0; i < 4; ++i) {
+                        if (!f.sizes[i]) continue;
+                        std::vector<uint8_t> other(f.sizes[i] / size_t(f.state.max_cells) * 8, 0xcd);
+                        cuda_check(cudaMemcpy(f.sources[i], other.data(), other.size(), cudaMemcpyDefault));
+                    }
+                    check(lazy_copy.materialize(0) && equal(a, lazy), "copying the remaining suffix preserves the extended prefix");
+                    check(conversation_kv_restore(lazy, f.state, f.g, upto, index, err, 8), "restore the extended prefix in place");
+                    cuda_check(cudaDeviceSynchronize());
+                    check(conversation_kv_verify(a, f.state, f.g, upto, index, hash, err),
+                          "in-place restore of the extended prefix is byte-exact");
+                }
+            }
+#endif
             check(a.bytes()==conversation_kv_bytes(f.state,f.g,upto,index),"size estimate equals snapshot payload");
             f.fill(177);
             check(conversation_kv_save(b,f.state,f.g,upto,index,err),"save B");

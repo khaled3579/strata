@@ -9,6 +9,8 @@ const ProjectCheckSettings = (() => {
   const save = document.getElementById("project-check-save");
   const reset = document.getElementById("project-check-reset");
   const add = document.getElementById("project-check-add");
+  const mode = document.getElementById("project-startup-mode");
+  const startupOptions = document.getElementById("project-startup-options");
   const labels = {
     title: ["Check settings", "إعدادات الفحص"],
     close: ["Close", "إغلاق"],
@@ -24,9 +26,14 @@ const ProjectCheckSettings = (() => {
     invalid: ["Enter each command as a JSON array, for example [\"npm\", \"test\"].",
               "أدخل كل أمر كمصفوفة JSON، مثل [\"npm\", \"test\"]."],
     saved: ["Saved. Run the checks again to use these commands.", "حُفظت الإعدادات. أعد تشغيل الفحص لاستخدام هذه الأوامر."],
+    startup: ["Startup check", "اختبار التشغيل"], mode: ["Launch mode", "طريقة التشغيل"],
+    auto: ["Automatic", "تلقائي"], web: ["Web", "ويب"], desktop: ["Desktop", "سطح مكتب"],
+    cli: ["Command line", "سطر الأوامر"], off: ["Disabled", "معطّل"], page: ["Page path", "مسار الصفحة"],
+    undetected: ["No launch command detected yet.", "لم يُكتشف أمر تشغيل بعد."],
   };
   let selected, version, pending = false;
   let automatic = true;
+  let detectedCommands;
   let ar = /^ar\b/i.test(navigator.language);
   const label = key => labels[key][ar ? 1 : 0];
 
@@ -65,6 +72,7 @@ const ProjectCheckSettings = (() => {
   function show(data) {
     version = data.version;
     automatic = data.automatic;
+    detectedCommands = JSON.stringify(data.detected.map(({argv, cwd}) => ({argv, cwd})));
     commands.replaceChildren();
     data.commands.forEach(row);
     const list = $("project-check-detected-list");
@@ -84,7 +92,33 @@ const ProjectCheckSettings = (() => {
       list.append(item);
     }
     reset.disabled = automatic;
+    const detected = data.detected_smoke;
+    $("project-startup-detected").textContent = detected
+      ? `${label(detected.mode)} · ${detected.argv ? JSON.stringify(detected.argv) : detected.static + "/index.html"}`
+      : label("undetected");
+    const startup = data.smoke;
+    const active = startup && typeof startup === "object" ? startup : {};
+    mode.value = startup === false ? "off" : startup == null ? "auto" : active.mode || "web";
+    startupOptions.replaceChildren();
+    for (const [key, value] of [["argv", active.argv ? JSON.stringify(active.argv) : ""],
+      ["cwd", active.cwd || "."], ["page", active.page || "/"]]) {
+      const wrapper = document.createElement("label");
+      const input = document.createElement("input");
+      input.id = `project-startup-${key}`;
+      input.className = "st-input";
+      input.dir = "ltr";
+      input.value = value;
+      wrapper.append(label(key), input);
+      startupOptions.append(wrapper);
+    }
+    syncMode();
     notice.textContent = data.error || "";
+  }
+
+  function syncMode() {
+    startupOptions.hidden = ["auto", "off"].includes(mode.value);
+    const page = $("project-startup-page");
+    if (page) page.parentElement.hidden = mode.value !== "web";
   }
 
   async function request(update) {
@@ -128,6 +162,11 @@ const ProjectCheckSettings = (() => {
     $("project-check-settings-close").textContent = label("close");
     $("project-check-settings-folder").textContent = selected.path;
     $("project-check-detected-title").textContent = label("detected");
+    $("project-startup-title").textContent = label("startup");
+    $("project-startup-mode-label").textContent = label("mode");
+    for (const option of mode.options) option.textContent = label(option.value);
+    $("project-startup-detected").textContent = "";
+    startupOptions.hidden = true;
     $("project-check-detected-list").replaceChildren();
     $("project-check-detected").open = true;
     commands.replaceChildren();
@@ -138,25 +177,33 @@ const ProjectCheckSettings = (() => {
     panel.showModal();
     void load();
   });
+  mode.addEventListener("change", syncMode);
   add.addEventListener("click", () => { if (commands.childElementCount < 16) row(); });
   reset.addEventListener("click", () => { if (!pending && version && !automatic) void load({version, automatic: true}); });
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (pending || !version) return;
-    let rows;
+    let rows, smoke;
+    const validArgv = argv => Array.isArray(argv) && argv.length > 0 && argv.every(v => typeof v === "string");
     try {
       rows = Array.from(commands.children, item => ({
         argv: JSON.parse(item.querySelector(".check-argv").value),
         cwd: item.querySelector(".check-cwd").value.trim(),
       }));
-      if (!rows.length || rows.some(({argv}) => !Array.isArray(argv) || !argv.length || argv.some(v => typeof v !== "string"))) {
-        throw Error();
+      if (rows.some(({argv}) => !validArgv(argv))) throw Error();
+      smoke = mode.value === "auto" ? null : false;
+      if (!startupOptions.hidden) {
+        const argv = JSON.parse($("project-startup-argv").value);
+        if (!validArgv(argv)) throw Error();
+        smoke = {mode: mode.value, argv, cwd: $("project-startup-cwd").value.trim()};
+        if (smoke.mode === "web") smoke.page = $("project-startup-page").value.trim();
       }
     } catch {
       notice.textContent = label("invalid");
       return;
     }
-    void load({version, commands: rows});
+    const keepAuto = automatic && JSON.stringify(rows) === detectedCommands;
+    void load({version, ...(keepAuto || !rows.length ? {automatic: true} : {commands: rows}), smoke});
   });
   return {sync};
 })();

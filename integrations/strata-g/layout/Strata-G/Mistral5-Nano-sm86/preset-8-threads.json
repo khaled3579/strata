@@ -1,0 +1,10 @@
+{
+  "devices": "0,1",
+  "threads": 8,
+  "floor": 0.5,
+  "depth": 3,
+  "budget": 16,
+  "reserve": 0.75,
+  "draft": 512,
+  "segments": true
+}

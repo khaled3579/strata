@@ -417,9 +417,10 @@ std::vector<int> window_of(const std::vector<int>& hist, int hist_len, int t, in
     return std::vector<int>(row + (hist_len - h), row + hist_len);
 }
 
-// `--bench`: the sampled path alone at the engine's vocabulary, per call, on the path the environment selects.
-void bench_sampled() {
+// `--bench`: the sampler alone at the engine's vocabulary, per call.
+void bench_sampler() {
     const int NV = 248320;
+    constexpr int history_len = 64;
     cudaStream_t s = nullptr;
     check(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(20);
@@ -429,13 +430,24 @@ void bench_sampled() {
         for (auto& v : l) v = g(rng);
         float* d_l = nullptr;
         int* d_o = nullptr;
+        int* d_h = nullptr;
+        std::vector<int> hist((size_t) T * history_len);
+        for (int& token : hist) token = (int) (rng() % NV);
         check(cudaMalloc(&d_l, l.size() * sizeof(float)), "bench logits");
         check(cudaMalloc(&d_o, (size_t) T * sizeof(int)), "bench out");
+        check(cudaMalloc(&d_h, hist.size() * sizeof(int)), "bench history");
         check(cudaMemcpy(d_l, l.data(), l.size() * sizeof(float), cudaMemcpyHostToDevice), "bench copy");
-        for (int k : {20, 64}) {
+        check(cudaMemcpy(d_h, hist.data(), hist.size() * sizeof(int), cudaMemcpyHostToDevice), "bench copy history");
+        for (int mode : {20, 64, 0, 1}) {
             strata::kernels::SamplerParams p;
-            p.top_k = k; p.top_p = 0.95f; p.temperature = 0.7f; p.seed = 1;
-            for (int w = 0; w < 3; ++w) strata::kernels::sample_tokens(d_l, T, NV, nullptr, 0, p, d_o, s);
+            p.greedy = mode < 2;
+            p.split_greedy = mode == 1;
+            p.top_k = p.greedy ? 1 : mode;
+            p.top_p = 0.95f; p.temperature = p.greedy ? 0.0f : 0.7f; p.seed = 1;
+            p.penalty_last_n = p.greedy ? history_len : 0;
+            p.penalty_present = p.greedy ? 1.5f : 0.0f;
+            const int* history = p.greedy ? d_h : nullptr;
+            for (int w = 0; w < 3; ++w) strata::kernels::sample_tokens(d_l, T, NV, history, p.penalty_last_n, p, d_o, s);
             check(cudaStreamSynchronize(s), "bench warmup");
             cudaEvent_t e0, e1;
             check(cudaEventCreate(&e0), "event");
@@ -444,19 +456,24 @@ void bench_sampled() {
             check(cudaEventRecord(e0, s), "record");
             for (int it = 0; it < iters; ++it) {
                 p.counter = (uint64_t) it;
-                strata::kernels::sample_tokens(d_l, T, NV, nullptr, 0, p, d_o, s);
+                strata::kernels::sample_tokens(d_l, T, NV, history, p.penalty_last_n, p, d_o, s);
             }
             check(cudaEventRecord(e1, s), "record");
             check(cudaEventSynchronize(e1), "bench sync");
             float ms = 0.0f;
             check(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
-            std::printf("  bench: n_vocab %d, rows %d, top_k %2d, top_p 0.95: %8.1f us per call\n", NV, T, k,
-                        1000.0 * (double) ms / iters);
+            const double us = 1000.0 * (double) ms / iters;
+            if (p.greedy)
+                std::printf("  bench: n_vocab %d, rows %d, penalized greedy %s: %8.1f us per call\n",
+                            NV, T, p.split_greedy ? "split" : "one block", us);
+            else
+                std::printf("  bench: n_vocab %d, rows %d, top_k %2d, top_p 0.95: %8.1f us per call\n", NV, T, mode, us);
             cudaEventDestroy(e0);
             cudaEventDestroy(e1);
         }
         cudaFree(d_l);
         cudaFree(d_o);
+        cudaFree(d_h);
     }
     cudaStreamDestroy(s);
 }
@@ -478,11 +495,33 @@ int main(int argc, char** argv) {
                                                                              : "split top_k (default)");
     }
     if (bench) {
-        bench_sampled();
+        bench_sampler();
         return 0;
     }
     int bad = 0;
     const int NV = 512, NT = 4;
+    {
+        constexpr int vocab = 8211, rows = 4, history_len = 2;
+        const float inf = std::numeric_limits<float>::infinity();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        std::vector<float> logits((size_t) vocab * rows, -inf);
+        std::vector<int> history((size_t) rows * history_len, -1);
+        logits[41] = logits[4500] = 7.0f;
+        logits[vocab + 42] = 9.0f;
+        logits[vocab + 4500] = 6.0f;
+        history[history_len] = history[history_len + 1] = 42;
+        logits[2 * vocab + 400] = nan;
+        logits[3 * vocab + 8193] = inf;
+        logits[3 * vocab + 55] = nan;
+        strata::kernels::SamplerParams p;
+        p.greedy = true;
+        p.penalty_last_n = history_len;
+        p.penalty_freq = 2.0f;
+        const std::vector<int> expected{41, 4500, 0, 8193};
+        bad += run("wide greedy one block", logits, rows, p, expected, history, history_len);
+        p.split_greedy = true;
+        bad += run("wide greedy split", logits, rows, p, expected, history, history_len);
+    }
 
     // Request bias affects every target row, including greedy; omission leaves logits and the default pick intact.
     // Compare against an independently pre-biased input through each ctest sampler implementation.

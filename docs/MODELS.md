@@ -303,6 +303,13 @@ Shared files are reused. In the Terminal, choose a model in `strata launch`, pas
 saved `--preset`. Add `--restart` when replacing a running launch. Generated `run-<model>` scripts belong to a source
 checkout, not to the installed app.
 
+The standalone local web chat can switch between run configs from the drop-down beside Load and Unload.
+Set `web_model_catalog` in the startup run config to the path of a JSON list. Each entry has a `config`
+path (relative to the catalog or absolute) and may set `offline` to `true` for the model backend.
+Strata rereads the selected run config and loads its model on the same server. The browser keeps the
+open conversation, draft and project. The server's existing authentication and project tools apply to
+the whole session.
+
 ## Speed on your own PC
 
 `--tune quick` and `--tune thorough` measure settings for the selected model, and the app offers tuning too. Results
