@@ -1,0 +1,51 @@
+{
+  "args": [
+    "--pack",
+    "@packs/iq3_s",
+    "--native",
+    "@models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+    "--ple-gguf",
+    "@models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf",
+    "--expert-profile",
+    "@root/data/expert-profile.bin",
+    "--expert-cache",
+    "auto",
+    "--prefill",
+    "auto",
+    "--spec",
+    "4",
+    "--mtp",
+    "@mtp/rt",
+    "--max-context",
+    "262144",
+    "--kv",
+    "int8",
+    "--kv-resident",
+    "32768",
+    "--vision",
+    "--vram-reserve-mib",
+    "700",
+    "--pcie-frac",
+    "0.75",
+    "--spec-min-p",
+    "0.70",
+    "--adapt-every",
+    "1",
+    "--adapt-swaps",
+    "80",
+    "--adapt-decay",
+    "0.97"
+  ],
+  "model_name": "qwen3.8-flash-next-iq3_s",
+  "vision": {
+    "mmproj": "@models/mmproj-Qwen3.8-Flash-Next-BF16.gguf",
+    "model": "@models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+    "gpu": true,
+    "max_tokens": 1024
+  },
+  "user_args": [
+    "--pcie-frac",
+    "0.90"
+  ],
+  "env": {}
+}

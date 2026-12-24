@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <filesystem>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -73,7 +74,7 @@ struct TekkenTokenizer {
     }
 
     bool load(const std::string& path, std::string& err) {
-        std::ifstream ifs(path, std::ios::binary);
+        std::ifstream ifs(std::filesystem::u8path(path), std::ios::binary);
         if (!ifs) { err = "cannot open tekken.json: " + path; return false; }
         std::string data((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
 

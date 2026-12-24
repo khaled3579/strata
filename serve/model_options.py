@@ -100,7 +100,7 @@ def checked(raw, row):
     if raw["max"] >= c or raw["budget"] >= (raw["max"] or c):
         raise ValueError("Keep the answer shorter than context and the thinking budget below the answer limit.")
     if c > 65536 and not resident:
-        raise ValueError("For a long context on these two cards, choose streamed KV with 32,768 resident tokens.")
+        raise ValueError("For a long context, choose streamed KV with 32,768 resident tokens.")
     return raw
 
 
@@ -125,7 +125,8 @@ def configure(base, v):
         cfg["vision"] = cfg.pop("web_vision")
     cfg["mtp"] = bool(v["spec"])
     cfg["drafting"] = "mtp" if v["spec"] else "off"
-    cfg["layer_split"] = v["split"]
+    if not cfg.get("portable_models") or len(cfg["gpu"]) > 1:
+        cfg["layer_split"] = v["split"]
     cfg["fit_max_tokens"] = True
     cfg["reasoning_effort"] = v["thinking"]
     cfg["reasoning_budget_tokens"] = v["budget"]
@@ -236,6 +237,8 @@ def check_fit(row, v, hw, replacing=False):
     # The engine sizes its elastic expert caches from remaining GPU memory.
     # Include asymmetric layer splits in the per-device admission estimate.
     heavy = 24 if v["split"] == "auto" else max(int(v["split"]), 48-int(v["split"]))
+    if len(row["gpu"]) == 1:
+        heavy = 48
     card = 6.5*heavy/24 + resident + v["reserve"]/1024 + prefill/2048 + v["spec"]*.25 + (1.5 if v["vision"] else 0)
     issues = []
     if hw["ram"] < host or (not replacing and hw["available"] < host):
@@ -274,6 +277,9 @@ def suggest(row, hw, replacing):
 
 def roots(cfg):
     native = Path(flag(cfg["args"], "--native", ""))
+    if cfg.get("portable_models"):
+        root = Path(cfg["portable_models"]).resolve()
+        return root if native.resolve().is_relative_to(root) else None
     return next((p.resolve() for p in native.parents if p.name.lower() == "models"), None)
 
 
@@ -290,7 +296,7 @@ def complete(pack):
 def template_config(template, native, ple, model, pack, state):
     # Inherit only the installed runtime and device settings, never a config
     # shipped beside a download, a custom executable, MCP hook or shell text.
-    cfg = {k:copy.deepcopy(template[k]) for k in ("exe","cwd","lib_dirs","gpu","gpu_order","gpu_roles",
+    cfg = {k:copy.deepcopy(template[k]) for k in ("exe","cwd","lib_dirs","portable_models","gpu","gpu_order","gpu_roles",
            "layer_split","gpus_asked") if k in template}
     profile = flag(template["args"], "--expert-profile")
     args = ["--pack", str(pack), "--native", str(native), "--ple-gguf", ple,

@@ -1,4 +1,4 @@
-// Strata-G for the OpenCode 1.x provider API. No model load during discovery.
+// Strata Portable for the OpenCode 1.x provider API. No model load during discovery.
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -6,10 +6,13 @@ import {execFile} from "node:child_process"
 import {promisify} from "node:util"
 import {fileURLToPath} from "node:url"
 
-const root = "G:/strata02"
-const state = path.join(root,"Strata-G")
-const api = "http://127.0.0.1:14555"
-const logPath = path.join(path.dirname(fileURLToPath(import.meta.url)), "strata-models.log")
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..")
+const base = path.join(root,".portable")
+const state = path.join(base,"state")
+const opts = JSON.parse(fs.readFileSync(path.join(base,"settings.json"),"utf8"))
+const providerID = "strata-portable"
+const api = "http://127.0.0.1:"+opts.port
+const logPath = path.join(state,"opencode.log")
 const run = promisify(execFile)
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms))
 const jsonFile = file => JSON.parse(fs.readFileSync(file,"utf8").replace(/^\uFEFF/,""))
@@ -39,14 +42,14 @@ function catalog() {
     const vision=!!cfg.vision && args.includes("--vision")
     const length=context%1024===0 ? (context/1024)+"K" : String(context)
     result[id]={
-      name:(labels[id]||id)+" · Strata · "+length,tool_call:true,attachment:vision,
+      name:(labels[id]||id)+" · Strata Portable · "+length,tool_call:true,attachment:vision,
       reasoning:true,interleaved:{field:"reasoning_content"},
       modalities:{input:vision?["text","image"]:["text"],output:["text"]},
       limit:{context,output:Math.min(8192, Math.max(1,Math.floor(context/2)))},
       cost:{input:0,output:0}
     }
   }
-  if (!Object.keys(result).length) throw Error("Strata-G model catalog is empty")
+  if (!Object.keys(result).length) throw Error("Strata Portable model catalog is empty")
   return result
 }
 
@@ -72,10 +75,10 @@ function watchSelection(file,isDesktop) {
     prev=curr
     if(!initialized){ initialized=true; return }
     if (curr.top?.providerID!==old?.top?.providerID || curr.top?.modelID!==old?.top?.modelID)
-      return curr.top?.providerID==="strata"?curr.top.modelID:""
+      return curr.top?.providerID===providerID?curr.top.modelID:""
     // Some TUI builds save the variant on explicit selection before updating recent.
-    const changed=Object.keys(curr.variant).filter(k=>k.startsWith("strata/") && curr.variant[k]!==old?.variant[k])
-    if (changed.length===1)return changed[0].slice(7)
+    const changed=Object.keys(curr.variant).filter(k=>k.startsWith(providerID+"/") && curr.variant[k]!==old?.variant[k])
+    if (changed.length===1)return changed[0].slice(providerID.length+1)
   }
 }
 
@@ -96,7 +99,8 @@ async function request(route, body, timeout=8000) {
 }
 async function health() {
   const h=await request("/health")
-  if(h?.service!=="strata" || typeof h.model!=="string")throw Error("المنفذ 14555 لا يخص Strata.")
+  if(h?.service!=="strata" || h.portable_id!==opts.id || typeof h.model!=="string")
+    throw Error("المنفذ لا يخص هذه النسخة من Strata Portable.")
   return h
 }
 async function memoryPlan(id) {
@@ -109,10 +113,11 @@ let starting
 async function boot() {
   // The command is constant. No project path, model id, or request enters the shell.
   if (!starting) starting=(async()=>{
-    log("Starting Strata-G in the background")
+    log("Starting Strata Portable in the background")
     try {
-      await run(path.join(process.env.SystemRoot||"C:/Windows","System32","cmd.exe"),
-        ["/d","/c","G:\\strata02\\Start-Strata-G.bat","--no-browser"],
+      const bundled = path.join(base,"py","python.exe")
+      await run(fs.existsSync(bundled)?bundled:path.join(base,"py","Scripts","python.exe"),
+        ["-I","-B","-X","utf8","-u",path.join(root,"tools","portable.py"),"--no-browser","--offline"],
         {cwd:root,windowsHide:true,timeout:160000,maxBuffer:512000})
     } catch {
       // Another project may have won the launcher's Windows lock.
@@ -120,7 +125,7 @@ async function boot() {
         try { return await health() } catch {}
         await sleep(750)
       }
-      throw Error("تعذر تشغيل Strata-G. راجع G:\\strata02\\Strata-G\\server.log")
+      throw Error("تعذر تشغيل Strata Portable. راجع "+path.join(state,"server.log"))
     }
     return health()
   })().finally(()=>{starting=undefined})
@@ -139,7 +144,7 @@ async function ensureModel(id,obsolete){
     }
     if(h.loaded && h.model===id)return
     const list=await request("/web-models")
-    if (!list.models?.includes(id))throw Error("النموذج غير موجود في قائمة Strata-G: "+id)
+    if (!list.models?.includes(id))throw Error("النموذج غير موجود في قائمة Strata Portable: "+id)
     const [status,activity]=await Promise.all([request("/status"),request("/v1/status")])
     if(status.busy || status.queued || activity.activity?.in_flight){
       if(!waiting){log("Waiting for the active Strata request before loading "+id);waiting=true}
@@ -239,7 +244,7 @@ export const StrataModels=async ({client,directory})=>{
     async config(c){
       clearInterval(timer)
       configured=false
-      const p=c.provider?.strata
+      const p=c.provider?.[providerID]
       if(!p || p.options?.baseURL?.replace(/\/$/,"")!==api+"/v1")return
       try{models=catalog()}catch(e){log(e.message);models=p.models||{}}
       p.models=models
@@ -250,16 +255,16 @@ export const StrataModels=async ({client,directory})=>{
       timer.unref?.()
     },
     async "chat.message"({model}){
-      if(model?.providerID==="strata")await ensure(model.modelID)
+      if(model?.providerID===providerID)await ensure(model.modelID)
     },
     async "chat.params"({model},out){
-      if(model?.providerID!=="strata")return
+      if(model?.providerID!==providerID)return
       const id=model.modelID??model.id
       await ensure(id)
       if(id==="Mistral-5-Nano-95B-A7B-Uncensored-Strata")out.temperature=0
     },
     async "experimental.provider.small_model"({provider},out){
-      if(provider.id!=="strata")return
+      if(provider.id!==providerID)return
       const id=active || (await health().catch(()=>null))?.model
       if(id && provider.models?.[id])out.model=provider.models[id]
     },

@@ -8427,7 +8427,8 @@ def make_handler(svc: Service):
                 self._json(200, {"status": "ok", "max_context": svc.reported_ctx(), "model": svc.model,
                                  "images": svc.vision is not None, "api_key": bool(svc.api_key),
                                  "image_generation": svc.images is not None,
-                                 "loaded": svc.loaded(), "service": "strata"})
+                                 "loaded": svc.loaded(), "service": "strata",
+                                 **({"portable_id": svc.portable_id} if getattr(svc,"portable_id",None) else {})})
             elif path.startswith("/v1/images/files/"):
                 # response_format url: the name (32 random hex digits) is the access, as an OpenAI image URL is
                 f = svc.images.file(path[len("/v1/images/files/"):]) if svc.images is not None else None
@@ -10927,7 +10928,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0, _pre
                 and isinstance(cfg.get("web_model_catalog"), str) and cfg["web_model_catalog"]):
             from serve.web_models import Catalog
             catalog_path = (Path(a.config).resolve().parent / cfg["web_model_catalog"]).resolve()
-            if catalog_path == Path(r"G:\strata02\Strata-G\web-models.local.json"):
+            if catalog_path == (ROOT / ".portable/state/web-models.local.json").resolve():
                 from serve.nano_web import NanoCatalog
                 svc.web_models = NanoCatalog(catalog_path, prepare_web_model, sys.modules[__name__])
             else:

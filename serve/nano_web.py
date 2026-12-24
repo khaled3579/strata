@@ -1,4 +1,4 @@
-"""Optional local Strata-G adapter for the installed Nano safetensors checkpoint."""
+"""Strata Portable adapter for the installed Nano safetensors checkpoint."""
 from __future__ import annotations
 import functools
 import hashlib
@@ -18,32 +18,37 @@ import secrets
 from serve.frontend import OutputParser, Event, ToolCall
 from serve.web_models import Catalog, SwitchError
 
-STATE = Path(r"G:\strata02\Strata-G")
-HOME = STATE / "Mistral5-Nano-sm86"
+ROOT = Path(__file__).resolve().parents[1]
+STATE = ROOT / ".portable/state"
+HOME = ROOT / ".portable/nano"
+LAUNCHER = ROOT / "integrations/portable/nano/run_nano.py"
 CONFIG = STATE / "strata-mistral5-nano.json"
 NAME = "Mistral-5-Nano-95B-A7B-Uncensored-Strata"
-CUDA = Path(r"C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin")
+
 PROFILE = HOME / "preset.json"
 
 # Import only the installed launcher's code. No code is loaded from the model
 # directory, nor from an executable or module path supplied by a web request.
 @functools.lru_cache(maxsize=1)
 def runtime():
-    spec = importlib.util.spec_from_file_location("strata_g_run_nano", HOME/"run_nano.py")
+    spec = importlib.util.spec_from_file_location("strata_g_run_nano", LAUNCHER)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 def preset():
     cfg = json.loads(PROFILE.read_text(encoding="utf-8-sig"))
-    if cfg.get("devices") != "0,1" or cfg.get("draft") != 512:
-        raise ValueError("Expected the installed dual RTX 3090 Nano preset.")
+    if not re.fullmatch(r"\d+(,\d+)?", cfg["devices"]):
+        raise ValueError("Invalid GPU selection.")
     return cfg
+
+def devices():
+    return [int(i) for i in preset()["devices"].split(",")]
 
 def files():
     n = runtime()
     n.weights()
-    paths = [CONFIG, PROFILE, HOME/"run_nano.py", HOME/"hot.txt", HOME/"strata-nemochonk.exe",
+    paths = [CONFIG, PROFILE, LAUNCHER, HOME/"hot.txt", HOME/"strata-nemochonk.exe",
              HOME/"tekken_bridge.dll", n.CVEC, n.MODEL/"params.json", n.MODEL/"tekken.json",
              n.MODEL/"consolidated.safetensors.index.json"]
     paths.extend(n.MODEL / f"consolidated-{i:05d}-of-00004.safetensors" for i in range(1,5))
@@ -58,10 +63,10 @@ def files():
 def fit(hw, replacing):
     issues = []
     cards = {g["index"]: g for g in hw["cards"]}
-    if any(i not in cards or cards[i]["total"] < 22528 for i in (0,1)):
-        issues.append("يلزم توفر بطاقتي RTX 3090 لتشغيل إعداد Mistral.")
-    elif not replacing and any(cards[i]["free"] < 20480 for i in (0,1)):
-        issues.append("حرّر ذاكرة البطاقتين أولًا. إذا كان مشغّل Mistral المستقل مفتوحًا، أغلقه بأمر /exit.")
+    if any(i not in cards or cards[i]["total"] < 22528 for i in devices()):
+        issues.append("تحتاج كل بطاقة محددة لإعداد Nano إلى 22 GiB على الأقل.")
+    elif not replacing and any(cards[i]["free"] < 20480 for i in devices()):
+        issues.append("حرّر ذاكرة البطاقات المحددة أولًا. إذا كان مشغّل Mistral المستقل مفتوحًا، أغلقه بأمر /exit.")
     if not replacing and (hw["available"] < 48 or (hw["commit"] is not None and hw["commit"] < 48)):
         issues.append("يتطلب هذا الإعداد توفر نحو 48 GiB من ذاكرة النظام.")
     return dict(host=48,card=20,after_unload=replacing,issues=issues)
@@ -129,10 +134,10 @@ SAMPLE_KEYS = ("temperature","top_k","top_p","min_p","seed")
 
 def defaults():
     cfg=preset()
-    return dict(context=runtime().CTX, thinking="low", temperature=0, top_p=1, top_k=1,
+    return dict(context=8704, thinking="low", temperature=0, top_p=1, top_k=1,
                 min_p=0.005, seed=42, max=1024, workers=cfg["threads"], spec=cfg["depth"],
                 confidence=cfg["floor"], cache=cfg["budget"], prefill="256",
-                reserve_gib=cfg["reserve"], draft=cfg["draft"], warm=64)
+                reserve_gib=cfg["reserve"], draft=cfg.get("draft",0), warm=64)
 
 def checked_nano(v):
     if not isinstance(v,dict) or set(v)!=BOUNDS.keys() | CHOICES.keys():
@@ -150,7 +155,7 @@ def checked_nano(v):
     return v
 
 def read_nano(cfg):
-    if cfg.get("model_name")!=NAME or cfg.get("runtime")!="strata-nemochonk" or cfg.get("gpu")!=[0,1]:
+    if cfg.get("model_name")!=NAME or cfg.get("runtime")!="strata-nemochonk" or cfg.get("gpu")!=devices():
         raise ValueError("إعداد مشغّل Mistral المحلي غير صالح.")
     v=defaults()
     v.update({k:cfg["sampling"][k] for k in SAMPLE_KEYS if k in cfg.get("sampling",{})})
@@ -170,6 +175,8 @@ def nano_command(v):
     cfg=dict(preset(),threads=v["workers"], floor=v["confidence"] if v["spec"] else 0,
              depth=v["spec"] or 1, reserve=v["reserve_gib"],budget=v["cache"],
              draft=v["draft"] if v["spec"] else None)
+    if len(devices())==1:
+        cfg.pop("draft",None)
     args=runtime().command(HOME,cfg)
     for flag,x in [("--ctx",v["context"]),("--chunk",v["prefill"]),
                    ("--mtp",int(bool(v["spec"]))),("--cache-warm",v["warm"])]:
@@ -193,7 +200,7 @@ class NanoProfiles(options.Profiles):
         if NAME not in self.catalog.entries():
             return records
         row = dict(name=NAME, filename=NAME, available=False, discovered=False, nano=True,
-                   gpu=[0,1], mtp=True, prepare=False, vision=False, parts=4)
+                   gpu=devices(), mtp=True, prepare=False, vision=False, parts=4)
         try:
             n = runtime()
             saved = runconfig.load(CONFIG)
@@ -202,7 +209,7 @@ class NanoProfiles(options.Profiles):
                        presets=[4096,n.CTX,16384,32768,65536,131072,NANO_LIMIT],
                        format="Safetensors", steps={"min_p":0.001}, greedy_mtp=True,
                        captions={"thinking":{"none":"Default · دون توجيه","low":"Low","medium":"High","high":"Max"}},
-                       auto_note="إعداد السرعة المقترح للكرتين قابل للتعديل.",
+                       auto_note="يمكن تعديل إعدادات السرعة حسب الجهاز.",
                        notes=["طول السياق يشمل السؤال وسجل الأدوات والرد. السياق الأطول يستهلك ذاكرة أكبر وقد يقلل السرعة.",
                               "الصفر في حد الرد يستخدم المساحة المتبقية. عند رفع الحرارة يتوقف تسريع MTP. ارفع Top K فوق 1 لتنويع الإجابات.",
                               "عمق MTP من 1 إلى 3. القيمة 0 توقفه. إعداد السرعة هو 3 مع عتبة 0.5 وأربعة خيوط.",
@@ -402,7 +409,7 @@ class NanoEngine:
         self.proc=None
         self.last=None
         self.unloaded=True
-        self.info=dict(version="strata-nemochonk-sm86",arch="nemochonk",mtp=bool(v["spec"]),gpus=2)
+        self.info=dict(version="strata-nemochonk-sm86",arch="nemochonk",mtp=bool(v["spec"]),gpus=len(devices()))
         self.silence_s=server.engine_silence_s(runconfig.load(CONFIG))
         self.reused=0
         self.progress_ms=0
@@ -441,7 +448,6 @@ class NanoEngine:
         cfg=preset()
         args=nano_command(self.options)
         env=n.env_for(cfg["devices"])
-        env["PATH"]=str(CUDA)+os.pathsep+env.get("PATH","")
         self.out=queue.Queue()
         self.last=None
         with open(self.log,"a",encoding="utf-8") as log:
@@ -457,10 +463,10 @@ class NanoEngine:
             ready=self._read(30)
             if "longctx=1" not in info.split():
                 raise RuntimeError("Nano web runtime is missing the long context protocol")
-            if not info.startswith("INFO ") or "gpus=2" not in info or f"mtp={int(self.info['mtp'])}" not in info.split() or f"chunk={self.options['prefill']}" not in info.split() or ready!=f"READY {self.max_context} 2":
+            if not info.startswith("INFO ") or f"gpus={len(devices())}" not in info.split() or f"mtp={int(self.info['mtp'])}" not in info.split() or f"chunk={self.options['prefill']}" not in info.split() or ready!=f"READY {self.max_context} 2":
                 raise RuntimeError("Unexpected Nano engine configuration")
             self.unloaded=False
-            print("[nano] ready on CUDA 0,1 | MTP", self.options["spec"], "| context",self.max_context,flush=True)
+            print("[nano] ready on CUDA",cfg["devices"],"| MTP", self.options["spec"], "| context",self.max_context,flush=True)
         except BaseException:
             self.unload()
             raise
@@ -604,10 +610,10 @@ def prepare_nano(server):
     svc.engine_ready_s=server.ENGINE_READY_S
     svc.parser_cls=NanoParser
     svc.stop_ids={2}
-    svc.gpu_indices=[0,1]
-    svc.gpu_index=0
-    svc.terminal_visibility_order=[0,1]
-    svc.terminal_topology_mode="layer split (configured)"
+    svc.gpu_indices=devices()
+    svc.gpu_index=devices()[0]
+    svc.terminal_visibility_order=devices()
+    svc.terminal_topology_mode="layer split (configured)" if len(devices())>1 else "single GPU"
     svc.requested_slots=1
     svc.answer_room=runconfig.load(CONFIG).get("answer_room",True) is not False
     svc.tool_call_recovery=False

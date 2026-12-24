@@ -25,11 +25,17 @@
 
 **Free, open source, and yours to run.** Use Strata on your desktop or with your favorite coding tools. No account needed.
 
-## Project Web edition
+## Strata Portable for Windows
+
+Extract the repository into a new writable folder on any local drive. Run [Start-Strata.bat](Start-Strata.bat) and choose a local models folder. The portable launcher uses a private environment, detects one or two NVIDIA GPUs and opens the Project Web interface. The first setup from source needs internet access and Nano needs the CUDA and Visual C++ build tools. Model weights are separate.
+
+**للتشغيل على ويندوز** فك الضغط في مجلد جديد على أي قرص، وشغّل `Start-Strata.bat` ثم اختر مجلد النماذج. تجد متطلبات الأجهزة وخيارات النقل وربط OpenCode في [دليل النسخة المحمولة](integrations/portable/README.md).
+
+### Project Web
 
 The Windows web UI keeps conversations and drafts with their project folders. During a tool run, **توجيه** sends a text instruction to the next round without stopping the current tool. Vision models accept pasted screenshots and image files with previews. The model menu opens saved load and sampling settings.
 
-The [Strata-G source and setup guide](integrations/strata-g/README.md) includes the Windows launchers, the two-GPU Nano integration, the OpenCode provider and the source needed to rebuild the Nano runtime. Model weights are separate.
+See the [portable setup guide](integrations/portable/README.md) for prerequisites, supported profiles, the Mistral benchmark and OpenCode. The general Strata installation options below remain available for other platforms.
 
 This fork builds on Strata 0.2.13, a local inference engine with browser chat, a desktop app, terminal tools, and OpenAI- and Anthropic-compatible APIs. On Windows, the Project sidebar connects each chat to the folder you choose. Strata can edit project files and run offline builds and tests in a Windows AppContainer before delivering changes. The web interface includes file previews, Explorer and VS Code actions, code saving, and Arabic/English chat rendering.
 

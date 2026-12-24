@@ -132,7 +132,6 @@ node_modules/
 .env
 .env.*
 **/web-models.local.json
-!integrations/strata-g/layout/Strata-G/web-models.local.json
-!integrations/strata-g/layout/strata/Strata-data/web-models.local.json
-integrations/strata-g/layout/Strata-G/backups/
-integrations/strata-g/layout/Strata-G/*.lock
+/.portable/
+/Strata-data/
+*.gguf

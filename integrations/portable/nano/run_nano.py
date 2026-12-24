@@ -1,4 +1,4 @@
-"""Strata NemoChonk launcher for the local 2 x RTX 3090 installation."""
+"""Standalone and web runtime for the local portable Nano profile."""
 import argparse
 import codecs
 import ctypes as c
@@ -8,8 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-HOME = Path(__file__).resolve().parent
-MODEL = Path(r"G:\strata02\strata\Strata-data\models\Mistral-5-Nano-95B-A7B-Uncensored-Strata")
+PORTABLE = Path(__file__).resolve().parents[3] / ".portable"
+HOME = PORTABLE / "nano"
+MODEL = Path(json.loads((PORTABLE/"state/strata-mistral5-nano.json").read_text(encoding="utf-8-sig"))["model_dir"])
 CVEC = MODEL / "mistral5-nano-cvec-uncensored.ncb"
 SIZES = [19998636842, 19978548978, 19998712196, 3314684526]
 CTX = 8704
@@ -146,15 +147,15 @@ class Session:
                 pieces.append(decoder.decode(b"",final=True))
                 return generated,"".join(pieces),pp_ms,ms,(n-1)*1000/max(0.01,ms)
 
-def check_free():
+def check_free(devices):
     # Never automatically evict another application or a running model.
     output=subprocess.check_output(["nvidia-smi","--query-gpu=memory.free","--format=csv,noheader,nounits"],text=True)
     mem=[int(i.strip()) for i in output.splitlines() if i.strip()]
-    if len(mem)<2 or min(mem[:2])<20480:
+    if not devices or max(devices)>=len(mem) or min(mem[d] for d in devices)<20480:
         raise RuntimeError(f"Free VRAM {mem} MiB. Unload the other model in Strata, then try again.")
 
 def main():
-    a = argparse.ArgumentParser(description="Mistral 5 Nano 95B | Strata | 2 x RTX 3090")
+    a = argparse.ArgumentParser(description="Mistral 5 Nano 95B | Strata | Strata Portable")
     a.add_argument("--stock",action="store_true", help="Disable the optional NCV1 vector")
     a.add_argument("--bench",action="store_true", help="Run the built-in Strata benchmark")
     a.add_argument("--pp",default="512,2048")
@@ -173,12 +174,12 @@ def main():
     if opts.check:
         Tokenizer(HOME)
         return subprocess.call([HOME / "strata-nemochonk.exe","--info","--model",MODEL],cwd=HOME)
-    check_free()
+    check_free([int(i) for i in cfg["devices"].split(",")])
     base = command(HOME,cfg,opts.stock)
     if opts.bench:
         return subprocess.call(base+["--bench","--pp",opts.pp,"--tg",str(opts.tg),"--repeats",str(opts.repeats)],
                                cwd=HOME,env=env_for(cfg["devices"]))
-    print("Mistral 5 Nano | Strata | 2 x RTX 3090 |", "Stock" if opts.stock else "NCV1 0.7",flush=True)
+    print("Mistral 5 Nano | Strata | Strata Portable |", "Stock" if opts.stock else "NCV1 0.7",flush=True)
     session = Session(HOME,cfg,base)
     try:
         history = []
